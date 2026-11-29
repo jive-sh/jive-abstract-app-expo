@@ -17,6 +17,28 @@ A [Jive](https://github.com/jive-sh/jive) abstract for [Expo](https://expo.dev) 
 
 Its CLI is `jive-app-expo`, so the target command for a new app is `jive create app-expo`.
 
+## A new app: `jive create app-expo`
+
+`jive create app-expo --packageName my-app` writes a working app from [`src/template/`](src/template), drawn with
+[Tamagui](https://tamagui.dev) 3:
+
+- `tamagui`, `@tamagui/config` and `react-native-safe-area-context`, a peer dependency of `tamagui` that its native
+  entry imports when it loads, so a phone build must include it. Every package an Expo SDK pins is at the version
+  `expo install --check` accepts for the template's `expo`.
+- `tamagui.config.ts`: Tamagui's default configuration (`@tamagui/config/v6`), with its light and dark themes.
+- `src/App.tsx`: `TamaguiProvider` at the root, its theme light or dark as the phone or browser is set
+  (`useColorScheme`, with `userInterfaceStyle: "automatic"` in `app.json`).
+- `src/HomeScreen.tsx`: a sample screen built from Tamagui components.
+
+The app keeps Expo's default Metro config, with no Tamagui compiler. Tamagui resolves every style at runtime, and its
+Metro plugin (`@tamagui/metro-plugin` 3.3.3) turns off the runtime's CSS on the web, expecting a generated stylesheet
+from `tamagui generate`: with the plugin alone, `expo export --platform web` draws the screen unstyled.
+
+The new app is web-only (`native.platforms: []`) and names no EAS project. Its README lists what to set before the
+first deploy (`eas init`, the `EXPO_TOKEN` secret) and before turning on Android or iOS. `test/template.test.ts`
+renders the template the way `jive create` does, installs it, type-checks it and runs its build hook, so a template
+that stops building fails this package's audit.
+
 ## Vocabulary
 
 - **Environment**: a deploy target named in `jive.cicd.deploy.branches`, such as `Staging` or `Production`.

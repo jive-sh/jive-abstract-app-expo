@@ -1,0 +1,14 @@
+node_modules
+dist
+.expo
+.DS_Store
+package.schema.json
+expo-env.d.ts
+*.tsbuildinfo
+
+# Generated from package.json by every build (jive-abstract-app-expo).
+eas.json
+
+# Generated native folders
+/ios
+/android

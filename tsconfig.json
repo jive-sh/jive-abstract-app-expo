@@ -1,1 +1,5 @@
-{ "extends": "jive-abstract-library/tsconfig.json" }
+{
+  "extends": "jive-abstract-library/tsconfig.json",
+  // The template is an Expo app with its own dependencies; test/template.test.ts type-checks it in an install of its own.
+  "exclude": ["${configDir}/dist", "${configDir}/node_modules", "${configDir}/src/template"]
+}

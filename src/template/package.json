@@ -1,0 +1,74 @@
+{
+  "$schema": "./package.schema.json",
+  "name": "example-app-expo",
+  "description": "An Expo app built with Tamagui, deployed by jive-abstract-app-expo.",
+  "version": "0.1.0",
+  "license": "MIT",
+  "private": true,
+  "main": "index.ts",
+  "scripts": {
+    "jive:cicd:get-config": "jive-app-expo cicd get-config",
+    "jive:cicd:build": "jive-app-expo cicd build",
+    "jive:cicd:audit": "tsc --noEmit -p tsconfig.json && jive-app-expo cicd audit",
+    "jive:cicd:deploy:plan": "jive-app-expo cicd deploy-plan",
+    "jive:cicd:upload-artifacts": "jive-app-expo cicd upload-artifacts",
+    "jive:cicd:deploy": "jive-app-expo cicd deploy",
+    "dev": "jive-app-expo dev",
+    "start": "expo start"
+  },
+  "dependencies": {
+    "@expo/metro-runtime": "~58.0.17",
+    "@tamagui/config": "3.3.3",
+    "expo": "~58.1.0",
+    "expo-status-bar": "~58.0.5",
+    "react": "19.3.0",
+    "react-dom": "19.3.0",
+    "react-native": "0.88.1",
+    "react-native-safe-area-context": "~5.11.1",
+    "react-native-web": "~0.21.4",
+    "tamagui": "3.3.3"
+  },
+  "devDependencies": {
+    "@types/react": "~19.3.0",
+    "eas-cli": "^25.3.0",
+    "jive-abstract-app-expo": "^0.8.0",
+    "typescript": "~6.0.3"
+  },
+  "jive": {
+    "cicd": {
+      "deploy": {
+        "verb": "Deploy to",
+        "branches": {
+          "main": [
+            "Production"
+          ]
+        },
+        "previews": false,
+        "sequentially": true
+      },
+      "runsOnPullRequests": true,
+      "runsOn": "ubuntu-latest",
+      "requiredSecrets": [
+        "EXPO_TOKEN"
+      ]
+    },
+    "app-expo": {
+      "web": {
+        "subdomain": "example-app-expo"
+      },
+      "domain": null,
+      "native": {
+        "platforms": [],
+        "distribution": "internal"
+      },
+      "environments": {
+        "Production": {
+          "web": "production",
+          "easEnvironment": "production",
+          "variables": {}
+        }
+      },
+      "preview": null
+    }
+  }
+}

@@ -6,3 +6,4 @@ test/fixture/node_modules
 test/fixture/dist
 test/fixture/eas.json
 test/fixture/.expo
+test/template-app

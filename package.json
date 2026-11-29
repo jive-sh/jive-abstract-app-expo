@@ -2,8 +2,8 @@
   "$schema": "./package.schema.json",
   "license": "MIT",
   "name": "jive-abstract-app-expo",
-  "version": "0.7.0",
-  "description": "Jive abstract for Expo apps: builds and deploys the web app to EAS Hosting, with its custom domain and universal links, and the Android and iOS apps through EAS Build and EAS Update, for every environment in jive.cicd.deploy.branches",
+  "version": "0.8.0",
+  "description": "Jive abstract for Expo apps: builds and deploys the web app to EAS Hosting, with its custom domain and universal links, and the Android and iOS apps through EAS Build and EAS Update, for every environment in jive.cicd.deploy.branches. jive create app-expo makes a new app built with Tamagui",
   "type": "module",
   "peerDependencies": {
     "effect": "^4.0.0",
@@ -19,11 +19,12 @@
     "@types/bun": "^1.3.14",
     "effect": "^4.0.0",
     "eas-cli": "^25.3.0",
+    "jive-abstract-abstraction": "0.3.0",
     "typescript": "^5.9.3"
   },
   "scripts": {
     "jive:cicd:get-config": "jive-library cicd get-config",
-    "jive:cicd:build": "jive-library cicd build",
+    "jive:cicd:build": "jive-library cicd build && jive-abstraction build-template",
     "jive:cicd:audit": "tsc --noEmit -p tsconfig.json && bun test src && bun install --cwd test/fixture --frozen-lockfile && bun test ./test",
     "jive:cicd:deploy:plan": "jive-library cicd deploy-plan",
     "jive:cicd:upload-artifacts": "jive-library cicd upload-artifacts",
@@ -56,6 +57,11 @@
         "README.md"
       ],
       "provisionWithJive": null
+    },
+    "abstract": {
+      "replacements": {
+        "example-app-expo": "packageName"
+      }
     }
   }
 }

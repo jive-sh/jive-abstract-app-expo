@@ -5,7 +5,7 @@ import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "nod
 import { dirname, join, relative, resolve } from "node:path";
 
 /**
- * Makes an app from src/template the way `jive create app-expo` does (the template step's encoding, then create's
+ * Makes an app from src/template the way `jive create app expo` does (the template step's encoding, then create's
  * rendering) and checks it is a working Tamagui app: it installs, type-checks, and its build hook exports the web app.
  * Two settings differ from what `jive create` writes, both because this repository never deploys: the app runs this
  * checkout's hooks rather than the published jive-abstract-app-expo, which isn't on npm yet during its own release, and

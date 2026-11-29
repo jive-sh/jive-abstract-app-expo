@@ -15,11 +15,11 @@ A [Jive](https://github.com/jive-sh/jive) abstract for [Expo](https://expo.dev) 
   the build configures App Links and universal links, and every web export serves the files that prove the
   domain belongs to the apps. The app's own code and Expo config hold no linking setup.
 
-Its CLI is `jive-app-expo`, so the target command for a new app is `jive create app-expo`.
+Its CLI is `jive-app-expo`, so the target command for a new app is `jive create app expo`.
 
-## A new app: `jive create app-expo`
+## A new app: `jive create app expo`
 
-`jive create app-expo --packageName my-app` writes a working app from [`src/template/`](src/template), drawn with
+`jive create app expo --packageName my-app` writes a working app from [`src/template/`](src/template), drawn with
 [Tamagui](https://tamagui.dev) 3:
 
 - `tamagui`, `@tamagui/config` and `react-native-safe-area-context`, a peer dependency of `tamagui` that its native

@@ -59,7 +59,19 @@ export class DeployerImpl extends implementing(appExpoModules.Deployer).uses(
           build = yield* Eas.startBuild({ platform, profile, message });
           yield* Effect.log(`${platform}: no build runs runtime ${runtimeVersion.value}, so started build ${build.id}`);
         }
-        installLinks[platform] = { buildId: build.id, url: buildPageUrl({ owner: owner.value, slug, buildId: build.id }) };
+        if (config.native.distribution !== "internal") continue;
+        // An installed app takes the link as word that a newer build exists, so it names only a build it can install.
+        if (build.status !== "FINISHED") {
+          yield* Effect.log(`${platform}: waiting for build ${build.id} to finish, so the install link names a binary that exists`);
+          build = yield* Eas.waitForBuild({ buildId: build.id });
+        }
+        if (Option.isNone(build.artifactUrl)) return yield* Effect.fail(`EAS reports build ${build.id} finished without a download link`);
+        installLinks[platform] = {
+          buildId: build.id,
+          url: buildPageUrl({ owner: owner.value, slug, buildId: build.id }),
+          runtimeVersion: runtimeVersion.value,
+          artifactUrl: build.artifactUrl.value,
+        };
       }
       if (config.native.distribution === "internal") {
         yield* this.writeExportFile({ exportDir: webExportDir(environment), path: INSTALL_LINKS_PATH, content: renderInstallLinks(installLinks) });

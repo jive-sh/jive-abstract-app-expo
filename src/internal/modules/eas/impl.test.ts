@@ -102,7 +102,7 @@ describe("findBuild", () => {
 
   test("finds a build still in progress, so no second one is started", function* () {
     const { value, calls } = yield* withEas([ok(yield* Effect.promise(() => recorded("build-list-in-progress.json")))], find);
-    expect(Option.getOrThrow(value)).toEqual({ id: "41ff85c5-10d3-4adc-93a8-bfed79e7e629", status: "IN_PROGRESS" });
+    expect(Option.getOrThrow(value)).toEqual({ id: "41ff85c5-10d3-4adc-93a8-bfed79e7e629", status: "IN_PROGRESS", artifactUrl: Option.none() });
     expect(calls[0]!.args).toEqual([
       "build:list", "--platform", "android", "--build-profile", "staging", "--runtime-version", "1.0.0",
       "--limit", "10", "--json", "--non-interactive",
@@ -114,6 +114,30 @@ describe("findBuild", () => {
     const cancelled = JSON.stringify(builds.map((build: object) => ({ ...build, status: "CANCELED" })));
     expect(Option.isNone((yield* withEas([ok(cancelled)], find)).value)).toBe(true);
     expect(Option.isNone((yield* withEas([ok(yield* Effect.promise(() => recorded("build-list-empty.json")))], find)).value)).toBe(true);
+  });
+});
+
+describe("waitForBuild", () => {
+  const wait = function* () {
+    return yield* (yield* appExpoModules.Eas).waitForBuild({ buildId: "41ff85c5-10d3-4adc-93a8-bfed79e7e629" });
+  };
+  const viewed = function* (change: object) {
+    const [build] = JSON.parse(yield* Effect.promise(() => recorded("build-list-in-progress.json")));
+    return ok(JSON.stringify({ ...build, ...change }));
+  };
+
+  test("returns a finished build with its binary's download link", function* () {
+    const finished = yield* viewed({ status: "FINISHED", artifacts: { buildUrl: "https://expo.dev/artifacts/eas/abc.apk" } });
+    const { value, calls } = yield* withEas([finished], wait);
+    expect(value).toEqual({ id: "41ff85c5-10d3-4adc-93a8-bfed79e7e629", status: "FINISHED", artifactUrl: Option.some("https://expo.dev/artifacts/eas/abc.apk") });
+    expect(calls[0]!.args).toEqual(["build:view", "41ff85c5-10d3-4adc-93a8-bfed79e7e629", "--json", "--non-interactive"]);
+  });
+
+  test("fails for a build that errored, and for a finished one with no download link", function* () {
+    for (const change of [{ status: "ERRORED" }, { status: "CANCELED" }, { status: "FINISHED", artifacts: {} }]) {
+      const result = yield* Effect.result(withEas([yield* viewed(change)], wait));
+      expect(result._tag).toBe("Failure");
+    }
   });
 });
 

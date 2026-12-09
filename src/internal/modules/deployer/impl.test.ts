@@ -101,7 +101,11 @@ function deployWith(input: {
     },
     *startBuild(request: { readonly platform: NativePlatform; readonly profile: string; readonly message: string }): EffectGen<NativeBuild, string> {
       record("startBuild", request);
-      return { id: "new-build", status: "NEW" };
+      return { id: "new-build", status: "NEW", artifactUrl: Option.none() };
+    },
+    *waitForBuild(request): EffectGen<NativeBuild, string> {
+      record("waitForBuild", request);
+      return { id: request.buildId, status: "FINISHED", artifactUrl: Option.some(`https://expo.dev/artifacts/eas/${request.buildId}.apk`) };
     },
     *publishUpdate(request): EffectGen<void, string> {
       record("publishUpdate", request);
@@ -144,20 +148,21 @@ const writtenPaths = (calls: ReadonlyArray<Call>) => calls.filter(({ method }) =
 describe("deploy", () => {
   test("a branch environment starts the Android build it lacks, deploys its web export, then publishes an update to its channel", function* () {
     const calls = yield* deployWith({ environment: "Staging", context: commit, servedUrl: "https://my-app--staging.expo.app" });
-    expect(methods(calls)).toEqual(["findBuild", "startBuild", "writeFile", "deployWeb", "publishUpdate"]);
+    expect(methods(calls)).toEqual(["findBuild", "startBuild", "waitForBuild", "writeFile", "deployWeb", "publishUpdate"]);
     expect(calls[0]!.input).toEqual({ platform: "android", profile: "staging", runtimeVersion: "1.0.0" });
-    expect(calls[2]!.input).toEqual({
-      path: "dist/web/Staging/install-links.json",
-      content: { android: { buildId: "new-build", url: "https://expo.dev/accounts/jive-sh/projects/my-app/builds/new-build" } },
-    });
+    expect(calls[2]!.input).toEqual({ buildId: "new-build" });
     expect(calls[3]!.input).toEqual({
+      path: "dist/web/Staging/install-links.json",
+      content: { android: { buildId: "new-build", url: "https://expo.dev/accounts/jive-sh/projects/my-app/builds/new-build", runtimeVersion: "1.0.0", artifactUrl: "https://expo.dev/artifacts/eas/new-build.apk" } },
+    });
+    expect(calls[4]!.input).toEqual({
       exportDir: "dist/web/Staging",
       subdomain: "my-app",
       id: "alias-staging-1a2b3c4d",
       promotion: Promotion.Alias({ alias: "staging" }),
       easEnvironment: "preview",
     });
-    expect(calls[4]!.input).toEqual({
+    expect(calls[5]!.input).toEqual({
       platform: "android",
       channel: "staging",
       easEnvironment: "preview",
@@ -171,12 +176,12 @@ describe("deploy", () => {
       environment: "Production",
       context: commit,
       servedUrl: "https://my-app.expo.app",
-      existingBuild: Option.some({ id: "old-build", status: "FINISHED" }),
+      existingBuild: Option.some({ id: "old-build", status: "FINISHED", artifactUrl: Option.some("https://expo.dev/artifacts/eas/old-build.apk") }),
     });
     expect(methods(calls)).toEqual(["findBuild", "writeFile", "deployWeb", "publishUpdate"]);
     expect(calls[1]!.input).toEqual({
       path: "dist/web/Production/install-links.json",
-      content: { android: { buildId: "old-build", url: "https://expo.dev/accounts/jive-sh/projects/my-app/builds/old-build" } },
+      content: { android: { buildId: "old-build", url: "https://expo.dev/accounts/jive-sh/projects/my-app/builds/old-build", runtimeVersion: "1.0.0", artifactUrl: "https://expo.dev/artifacts/eas/old-build.apk" } },
     });
   });
 
@@ -207,16 +212,16 @@ describe("deploy with a custom domain", () => {
 
   test("production writes assetlinks.json from the keystore the build created, deploys, registers the domain, then updates", function* () {
     const calls = yield* deployWith({ environment: "Production", context: commit, servedUrl: "https://my-app.expo.app", packageJson: withDomain() });
-    expect(methods(calls)).toEqual(["findBuild", "startBuild", "writeFile", "androidFingerprints", "writeFile", "deployWeb", "ensureCustomDomain", "publishUpdate"]);
-    expect(calls[3]!.input).toEqual({ projectId: "00000000-0000-0000-0000-000000000000", packageName: "sh.jive.myapp" });
-    expect(calls[4]!.input).toEqual({
+    expect(methods(calls)).toEqual(["findBuild", "startBuild", "waitForBuild", "writeFile", "androidFingerprints", "writeFile", "deployWeb", "ensureCustomDomain", "publishUpdate"]);
+    expect(calls[4]!.input).toEqual({ projectId: "00000000-0000-0000-0000-000000000000", packageName: "sh.jive.myapp" });
+    expect(calls[5]!.input).toEqual({
       path: "dist/web/Production/.well-known/assetlinks.json",
       content: [{
         relation: ["delegate_permission/common.handle_all_urls", "delegate_permission/common.get_login_creds"],
         target: { namespace: "android_app", package_name: "sh.jive.myapp", sha256_cert_fingerprints: [FINGERPRINT] },
       }],
     });
-    expect(calls[6]!.input).toEqual({ projectId: "00000000-0000-0000-0000-000000000000", hostname: "app.example.com" });
+    expect(calls[7]!.input).toEqual({ projectId: "00000000-0000-0000-0000-000000000000", hostname: "app.example.com" });
   });
 
   test("an iOS app gets apple-app-site-association naming its team and bundle identifier", function* () {
@@ -230,7 +235,7 @@ describe("deploy with a custom domain", () => {
 
   test("an aliased environment and a preview get the association files but leave the domain alone", function* () {
     const staging = yield* deployWith({ environment: "Staging", context: commit, servedUrl: "https://my-app--staging.expo.app", packageJson: withDomain() });
-    expect(methods(staging)).toEqual(["findBuild", "startBuild", "writeFile", "androidFingerprints", "writeFile", "deployWeb", "publishUpdate"]);
+    expect(methods(staging)).toEqual(["findBuild", "startBuild", "waitForBuild", "writeFile", "androidFingerprints", "writeFile", "deployWeb", "publishUpdate"]);
     const preview = yield* deployWith({ environment: "Preview", context: pullRequest, servedUrl: "https://my-app--pr-42-1a2b3c4d.expo.app", packageJson: withDomain() });
     expect(methods(preview)).toEqual(["androidFingerprints", "writeFile", "deployWeb"]);
   });

@@ -12,6 +12,8 @@ export interface WebDeployment {
 export interface NativeBuild {
   readonly id: string;
   readonly status: string;
+  /** Where its binary downloads from (an internal build's APK), once it has finished. */
+  readonly artifactUrl: Option.Option<string>;
 }
 
 /**
@@ -44,6 +46,11 @@ export interface IEas {
     readonly profile: string;
     readonly message: string;
   }): EffectGen<NativeBuild, string>;
+  /**
+   * Waits until build `buildId` has finished and returns it with its binary's download link; fails when it errors,
+   * is cancelled, or is still unfinished after two hours.
+   */
+  waitForBuild(input: { readonly buildId: string }): EffectGen<NativeBuild, string>;
   /** Bundles the app with `variables` inlined and publishes it as an update on `channel`. */
   publishUpdate(input: {
     readonly platform: NativePlatform;

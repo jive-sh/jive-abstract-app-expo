@@ -148,7 +148,7 @@ role is enough to create the project with `eas init` and to deploy, though not t
 | `audit` | Checks every environment has a web export. Replace this script to run the app's own tests. |
 | `deploy:plan` | Plans a deploy (`{"deploy":true,"url":…}`) to the environment's web URL, derived from configuration alone (table below). |
 | `upload-artifacts` | Nothing; the pipeline's artifact already carries `dist/`. |
-| `deploy` | In order: for each native platform, runs `eas build` if no build of the environment's profile exists for the runtime version; with `"distribution": "internal"`, writes `install-links.json` into the export (below); with a domain, writes the domain's `.well-known` files into the export; runs `eas deploy` for the export and fails if EAS reports a URL other than the one `deploy:plan` printed; for production with a domain, registers it on the EAS project and reports its DNS records; last, runs `eas update` to the environment's channel for each native platform, bundling into `dist/eas-update` so the other environments' web exports survive. Previews skip the native steps. |
+| `deploy` | In order: for each native platform, runs `eas build` if no build of the environment's profile exists for the runtime version; with `"distribution": "internal"`, waits for that build to finish and writes `install-links.json` into the export (below); with a domain, writes the domain's `.well-known` files into the export; runs `eas deploy` for the export and fails if EAS reports a URL other than the one `deploy:plan` printed; for production with a domain, registers it on the EAS project and reports its DNS records; last, runs `eas update` to the environment's channel for each native platform, bundling into `dist/eas-update` so the other environments' web exports survive. Previews skip the native steps. |
 
 Where each environment's web app is served:
 
@@ -230,13 +230,17 @@ With `"distribution": "internal"`, every deploy of a branch environment writes `
 uploads, naming where each native app installs from:
 
 ```json
-{ "android": { "buildId": "b9715ece-a28a-4326-bd3d-3b375c197a7c", "url": "https://expo.dev/accounts/jive-sh/projects/jive-sh/builds/b9715ece-a28a-4326-bd3d-3b375c197a7c" } }
+{ "android": { "buildId": "b9715ece-a28a-4326-bd3d-3b375c197a7c", "url": "https://expo.dev/accounts/jive-sh/projects/jive-sh/builds/b9715ece-a28a-4326-bd3d-3b375c197a7c", "runtimeVersion": "0.5.0", "artifactUrl": "https://expo.dev/artifacts/eas/…apk" } }
 ```
 
 The build is the one the deploy just found or started for the app's runtime version, so the file always names the
-newest build of the environment's profile. Its expo.dev page installs an internal build for anyone with the URL
-([internal distribution](https://docs.expo.dev/build/internal-distribution/)), showing the install button once the
-build finishes. The web app reads the file at runtime (`fetch("/install-links.json")`) to show a QR code or a link.
+newest build of the environment's profile. When that build hasn't finished, the deploy waits for it (`eas build:view`
+every 30 seconds, for up to two hours, failing if it errors or is cancelled) before writing the file, so the file only
+ever names a build that installs. `url` is its expo.dev page, which installs an internal build for anyone with the URL
+([internal distribution](https://docs.expo.dev/build/internal-distribution/)); `artifactUrl` is its APK, which downloads
+the same way; `runtimeVersion` is what over-the-air updates are matched on. The web app reads the file at runtime
+(`fetch("/install-links.json")`) to show a QR code or a link, and an installed app compares `runtimeVersion` with its
+own to tell that a newer build exists and fetch `artifactUrl`.
 EAS expires internal builds after 90 days, so a link older than that answers with an expired build until a version
 bump makes a new one. A store build writes no file, since it installs from the stores.
 

@@ -29,8 +29,24 @@ const DeployOutput = Schema.Struct({
   production: Schema.OptionFromOptionalKey(Schema.Struct({ url: Schema.NonEmptyString })),
 });
 
-const Build = Schema.Struct({ id: Schema.NonEmptyString, status: Schema.NonEmptyString });
+/** A build as `eas build:list --json` and `eas build:view --json` print it; `artifacts` is empty until it finishes. */
+const Build = Schema.Struct({
+  id: Schema.NonEmptyString,
+  status: Schema.NonEmptyString,
+  artifacts: Schema.optionalKey(Schema.NullOr(Schema.Struct({ buildUrl: Schema.optionalKey(Schema.NullOr(Schema.NonEmptyString)) }))),
+});
 const Builds = Schema.Array(Build);
+
+const nativeBuildOf = (build: typeof Build.Type): NativeBuild => ({
+  id: build.id,
+  status: build.status,
+  artifactUrl: Option.fromNullishOr(build.artifacts?.buildUrl),
+});
+
+/** How often, and for how long, a deploy checks on a build it waits for. EAS builds usually take 10 to 30 minutes. */
+const BUILD_POLL_INTERVAL = "30 seconds";
+const BUILD_WAIT_LIMIT_MS = 2 * 60 * 60 * 1000;
+const FAILED_BUILD_STATUSES = new Set(["ERRORED", "CANCELED"]);
 
 function decodeJson<S extends Schema.Top & { readonly DecodingServices: never }>(
   schema: S,
@@ -118,7 +134,21 @@ export class EasImpl extends implementing(appExpoModules.Eas).uses(appExpoModule
       "--limit", "10",
       "--json", "--non-interactive",
     ]));
-    return Option.fromNullishOr(builds.find(({ status }) => USABLE_BUILD_STATUSES.has(status)));
+    return Option.map(Option.fromNullishOr(builds.find(({ status }) => USABLE_BUILD_STATUSES.has(status))), nativeBuildOf);
+  }
+
+  *waitForBuild(input: { readonly buildId: string }): EffectGen<NativeBuild, string> {
+    const startedAt = Date.now();
+    while (true) {
+      const build = nativeBuildOf(yield* decodeJson(Build, "eas build:view", yield* this.eas(["build:view", input.buildId, "--json", "--non-interactive"])));
+      if (build.status === "FINISHED") {
+        if (Option.isNone(build.artifactUrl)) return yield* Effect.fail(`EAS reports build ${build.id} finished without a download link`);
+        return build;
+      }
+      if (FAILED_BUILD_STATUSES.has(build.status)) return yield* Effect.fail(`build ${build.id} ended ${build.status}; see its page on expo.dev`);
+      if (Date.now() - startedAt > BUILD_WAIT_LIMIT_MS) return yield* Effect.fail(`build ${build.id} is still ${build.status} after two hours`);
+      yield* Effect.sleep(BUILD_POLL_INTERVAL);
+    }
   }
 
   *startBuild(input: {
@@ -136,7 +166,7 @@ export class EasImpl extends implementing(appExpoModules.Eas).uses(appExpoModule
     ]));
     const [build] = builds;
     if (build === undefined) return yield* Effect.fail("eas build reported no build");
-    return build;
+    return nativeBuildOf(build);
   }
 
   *publishUpdate(input: {

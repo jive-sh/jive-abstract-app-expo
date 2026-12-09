@@ -130,7 +130,7 @@ describe("waitForBuild", () => {
     const finished = yield* viewed({ status: "FINISHED", artifacts: { buildUrl: "https://expo.dev/artifacts/eas/abc.apk" } });
     const { value, calls } = yield* withEas([finished], wait);
     expect(value).toEqual({ id: "41ff85c5-10d3-4adc-93a8-bfed79e7e629", status: "FINISHED", artifactUrl: Option.some("https://expo.dev/artifacts/eas/abc.apk") });
-    expect(calls[0]!.args).toEqual(["build:view", "41ff85c5-10d3-4adc-93a8-bfed79e7e629", "--json", "--non-interactive"]);
+    expect(calls[0]!.args).toEqual(["build:view", "41ff85c5-10d3-4adc-93a8-bfed79e7e629", "--json"]);
   });
 
   test("fails for a build that errored, and for a finished one with no download link", function* () {

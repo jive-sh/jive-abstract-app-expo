@@ -140,7 +140,7 @@ export class EasImpl extends implementing(appExpoModules.Eas).uses(appExpoModule
   *waitForBuild(input: { readonly buildId: string }): EffectGen<NativeBuild, string> {
     const startedAt = Date.now();
     while (true) {
-      const build = nativeBuildOf(yield* decodeJson(Build, "eas build:view", yield* this.eas(["build:view", input.buildId, "--json", "--non-interactive"])));
+      const build = nativeBuildOf(yield* decodeJson(Build, "eas build:view", yield* this.eas(["build:view", input.buildId, "--json"])));
       if (build.status === "FINISHED") {
         if (Option.isNone(build.artifactUrl)) return yield* Effect.fail(`EAS reports build ${build.id} finished without a download link`);
         return build;

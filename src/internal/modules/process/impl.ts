@@ -40,17 +40,19 @@ export class ProcessImpl extends implementing(appExpoModules.Process).uses(Child
   }
 
   *background(input: ProcessInput): EffectGen<void, string, Scope.Scope> {
-    yield* pipe(
+    const handle = yield* pipe(
       this.getDependency(ChildProcessSpawner.ChildProcessSpawner).spawn(ChildProcess.make(input.command, [...input.args], {
         cwd: input.cwd,
         env: input.env,
         extendEnv: true,
         stdin: "ignore",
-        stdout: "ignore",
+        stdout: "pipe",
         stderr: "inherit",
       })),
       Effect.mapError((e) => `Cannot start ${describe(input)}: ${e.message}`),
     );
+    // The emulator prints why it can't start (an unknown AVD, no KVM) on stdout; this process's stdout isn't the log.
+    yield* Effect.forkScoped(Effect.ignore(forwardToStderr(handle.stdout)));
   }
 
   private *spawn(input: ProcessInput, options: { readonly forwardStdout: boolean }): EffectGen<ProcessResult, string> {

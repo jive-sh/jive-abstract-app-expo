@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { appExpoModules } from "../index";
 import type { ProcessInput } from "../process/interface";
 import type { AndroidBuildApk, AndroidUpgrade, IAndroidUpgradeCheck } from "./interface";
+import { apkPackageOf, defaultStringResourceOf } from "./apk-dump";
 import { crashesOf, installedPackageState, isAndroidPackageName, type InstalledPackageState } from "./package-state";
 
 /**
@@ -12,6 +13,13 @@ import { crashesOf, installedPackageState, isAndroidPackageName, type InstalledP
  * an app's private data needs; API 35 is what @jive-sh/app's own emulator test runs.
  */
 export const SYSTEM_IMAGE = "system-images;android-35;google_apis;x86_64";
+/**
+ * The build tools whose aapt2 reads the new APK. aapt2 reads the binary manifest and resource table directly; the
+ * cmdline-tools' apkanalyzer instead re-parses its own decoded manifest as XML, which fails on an attribute value
+ * holding a quote, such as the `{"expo-channel-name":"production"}` request headers expo-updates writes. 37.0.0 is
+ * the newest on GitHub's ubuntu-26.04 and ubuntu-24.04 images (December 2026), so installing it there finds it in place.
+ */
+export const BUILD_TOOLS_VERSION = "37.0.0";
 const AVD_NAME = "jive-upgrade-check";
 /** Where the proof leaves its mark in the app's private data, which an upgrade must keep. */
 const MARKER_FILE = "jive-upgrade-check";
@@ -28,7 +36,7 @@ const SETTLE_TIME = Duration.seconds(15);
 interface SdkTools {
   readonly sdkmanager: string;
   readonly avdmanager: string;
-  readonly apkanalyzer: string;
+  readonly aapt2: string;
   readonly emulator: string;
   readonly adb: string;
 }
@@ -38,7 +46,7 @@ function sdkTools(androidHome: string): SdkTools {
   return {
     sdkmanager: join(cmdlineTools, "sdkmanager"),
     avdmanager: join(cmdlineTools, "avdmanager"),
-    apkanalyzer: join(cmdlineTools, "apkanalyzer"),
+    aapt2: join(androidHome, "build-tools", BUILD_TOOLS_VERSION, "aapt2"),
     emulator: join(androidHome, "emulator", "emulator"),
     adb: join(androidHome, "platform-tools", "adb"),
   };
@@ -73,6 +81,8 @@ export class AndroidUpgradeCheckImpl extends implementing(appExpoModules.Android
     const folder = yield* pipe(this.getDependency(FileSystem.FileSystem).makeTempDirectoryScoped(), Effect.mapError((e) => `Cannot make a folder for the APKs: ${e.message}`));
     const installedApk = yield* this.download({ build: installed, path: join(folder, "installed.apk") });
     const upgradeApk = yield* this.download({ build: upgrade, path: join(folder, "upgrade.apk") });
+    yield* this.run({ command: "sh", args: ["-c", `yes | "${tools.sdkmanager}" --licenses > /dev/null`] });
+    yield* this.run({ command: tools.sdkmanager, args: ["--install", `build-tools;${BUILD_TOOLS_VERSION}`] });
     const upgradeVersionCode = yield* this.checkUpgradeApk({ tools, apk: upgradeApk, packageName, runtimeVersion: upgrade.runtimeVersion });
 
     yield* this.startEmulator(tools);
@@ -115,21 +125,24 @@ export class AndroidUpgradeCheckImpl extends implementing(appExpoModules.Android
   /** Checks the APK is the app's and carries the runtime version, before any emulator starts; returns its version code. */
   private *checkUpgradeApk(input: { readonly tools: SdkTools; readonly apk: string; readonly packageName: string; readonly runtimeVersion: string }): EffectGen<string, string> {
     const { tools, apk } = input;
-    const read = (args: ReadonlyArray<string>) => pipe(
-      effunct(() => this.output({ command: tools.apkanalyzer, args: [...args, apk] }))(),
-      Effect.map((output) => output.trim()),
-    );
-    const applicationId = yield* read(["manifest", "application-id"]);
-    if (applicationId !== input.packageName) return yield* Effect.fail(`the new APK is ${applicationId}, not ${input.packageName}`);
-    const runtimeVersion = yield* read(["resources", "value", "--config", "default", "--name", "expo_runtime_version", "--type", "string"]);
-    if (runtimeVersion !== input.runtimeVersion) return yield* Effect.fail(`the new APK carries runtime ${runtimeVersion}, not ${input.runtimeVersion}`);
-    return yield* read(["manifest", "version-code"]);
+    const maybePackage = apkPackageOf(yield* this.output({ command: tools.aapt2, args: ["dump", "badging", apk] }));
+    if (Option.isNone(maybePackage)) return yield* Effect.fail("aapt2 dump badging printed no package line for the new APK");
+    const { packageName, versionCode } = maybePackage.value;
+    if (packageName !== input.packageName) return yield* Effect.fail(`the new APK is ${packageName}, not ${input.packageName}`);
+    const maybeRuntimeVersion = defaultStringResourceOf({
+      resources: yield* this.output({ command: tools.aapt2, args: ["dump", "resources", apk] }),
+      name: "expo_runtime_version",
+    });
+    if (Option.isNone(maybeRuntimeVersion)) return yield* Effect.fail("the new APK has no expo_runtime_version string resource, so it carries no runtime");
+    if (maybeRuntimeVersion.value !== input.runtimeVersion) {
+      return yield* Effect.fail(`the new APK carries runtime ${maybeRuntimeVersion.value}, not ${input.runtimeVersion}`);
+    }
+    return versionCode;
   }
 
   /** Installs the emulator and its system image, boots it headless with adb as root, and shuts it down when the scope closes. */
   private *startEmulator(tools: SdkTools): EffectGen<void, string, Scope.Scope> {
     const startedAt = Date.now();
-    yield* this.run({ command: "sh", args: ["-c", `yes | "${tools.sdkmanager}" --licenses > /dev/null`] });
     yield* this.run({ command: tools.sdkmanager, args: ["--install", "emulator", "platform-tools", SYSTEM_IMAGE] });
     // The emulator needs KVM, which GitHub's Linux runners have but don't open to the runner's user.
     yield* pipe(

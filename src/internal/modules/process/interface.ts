@@ -28,8 +28,8 @@ export interface IProcess {
   /** Runs a command whose output is only for the log, so its stdout is forwarded to stderr as well. */
   run(input: ProcessInput): EffectGen<void, string>;
   /**
-   * Starts a long-running command (an emulator) and returns at once. Its stderr goes to this process's stderr and its
-   * stdout is dropped. It is killed, with its process group, when the scope closes.
+   * Starts a long-running command (an emulator) and returns at once. Its stdout and stderr both go to this process's
+   * stderr. It is killed, with its process group, when the scope closes.
    */
   background(input: ProcessInput): EffectGen<void, string, Scope.Scope>;
 }

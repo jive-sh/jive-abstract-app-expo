@@ -251,8 +251,12 @@ installed, which is the build the environment's site names today. The deploy rea
 environment (`https://<subdomain>.expo.app/install-links.json` for production, even with a domain, or the alias's URL),
 then, on the deploy runner:
 
-1. Downloads both builds' APKs, and checks with `apkanalyzer` that the new one is `expo.android.package` and carries the
-   runtime version the deploy names.
+1. Downloads both builds' APKs, installs the SDK's build tools 37.0.0 with `sdkmanager`, and checks with their `aapt2`
+   that the new APK is `expo.android.package` and carries the runtime version the deploy names (its
+   `expo_runtime_version` string). `aapt2` reads the APK's binary manifest and resource table directly. The SDK's
+   `apkanalyzer` can't be used: it re-parses its own decoded manifest as XML, and prints the updates request headers
+   Expo writes there, `{"expo-channel-name":"production"}`, with their quotes unescaped, so it failed on
+   @jive-sh/app's APKs for runtimes 0.8.0 and 0.9.0.
 2. Installs the Android emulator and a Google APIs system image (`system-images;android-35;google_apis;x86_64`) with
    `sdkmanager`, opens KVM to the runner's user with passwordless `sudo`, and boots the emulator headless, with adb as
    root.
@@ -277,8 +281,8 @@ writes, and `expo.android.package`, which the shell commands name, must be an
 [application id](https://developer.android.com/build/configure-app-module#set-application-id) (dot-separated segments
 of letters, digits and underscores, each starting with a letter), or the check fails before it downloads anything.
 
-The check needs a runner with the Android SDK in `ANDROID_HOME`, Java for `apkanalyzer`, passwordless `sudo` and KVM,
-which GitHub's `ubuntu-latest` runners have. How long it adds is not measured yet. The deploy logs the time of each
+The check needs an x86_64 runner with the Android SDK in `ANDROID_HOME`, Java for `sdkmanager`, passwordless `sudo` and
+KVM, which GitHub's `ubuntu-latest` runners have. How long it adds is not measured yet. The deploy logs the time of each
 download, the emulator's install and boot, and the whole check, and the first live run's figures will be recorded here.
 
 ## Limitations and open questions
@@ -315,7 +319,8 @@ everything up to the point of contacting EAS:
   fake modules, the EAS module against `eas` CLI output recorded from a real project
   (`src/internal/modules/eas/recorded/`), the GraphQL client against a fake HTTP client, the upgrade check against a
   fake device that plays out each way an upgrade fails (a refused install, lost data, a reinstall, a crash, a wrong
-  runtime) and checks no build id or unsafe package name reaches the device's shell, reading the served `install-links.json` against a fake HTTP client, and the custom domain
+  runtime) and checks no build id or unsafe package name reaches the device's shell, the reading of an APK against
+  `aapt2` output recorded from @jive-sh/app's runtime 0.8.0 APK, reading the served `install-links.json` against a fake HTTP client, and the custom domain
   and credentials modules against a fake Expo API answering in the shapes of eas-cli 25.3.0's generated GraphQL
   types.
 - `test/hooks.test.ts` runs `get-config`, `build`, `audit` and `deploy:plan` against the fixture app in
@@ -327,8 +332,10 @@ everything up to the point of contacting EAS:
 
 What only an app's own pipeline can test, against its real EAS project: that EAS accepts the token and
 serves each deployment at the predicted URL, the first production promotion, the native build itself, the
-installed app picking up the update, and the upgrade check's emulator: the SDK commands, the boot, root, and the output
-formats of `dumpsys package`, the crash log and `apkanalyzer` as a real emulator prints them. Also untested live: the custom domain mutations' real responses
+installed app picking up the update, and the upgrade check on GitHub's runner: its passwordless `sudo` and KVM, and a
+real upgrade from one runtime's APK to the next. The check itself was run once, by hand, on an x86_64 Linux machine with
+KVM (0.10.1, 2026-12-10): with @jive-sh/app's runtime 0.8.0 APK as both builds, every step from `sdkmanager` to the
+marker passed in 344 s, 180 s of it the emulator's boot. Also untested live: the custom domain mutations' real responses
 and their refusal on a free plan, whether a Developer-role token may register a domain and read credentials,
 the format EAS stores fingerprints in (normalized to `AA:BB:…` either way), and whether EAS Build turns on
 the Associated Domains capability on the Apple App ID from the entitlement in a pipeline that is not signed

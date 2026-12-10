@@ -6,7 +6,7 @@ import { effunct, type EffectGen } from "effective-modules";
 import { appExpoModules } from "../index";
 import { ProcessImpl } from "../process/impl";
 import type { ProcessInput, ProcessResult } from "../process/interface";
-import { AndroidUpgradeCheckImpl, MARKER_VALUE } from "./impl";
+import { AndroidUpgradeCheckImpl, BUILD_TOOLS_VERSION, MARKER_VALUE, SYSTEM_IMAGE } from "./impl";
 import type { AndroidUpgrade } from "./interface";
 
 /**
@@ -21,7 +21,7 @@ function test(name: string, body: () => EffectGen<void, any, never>) {
 
 const ANDROID_HOME = "/sdk";
 const adb = `${ANDROID_HOME}/platform-tools/adb`;
-const apkanalyzer = `${ANDROID_HOME}/cmdline-tools/latest/bin/apkanalyzer`;
+const aapt2 = `${ANDROID_HOME}/build-tools/${BUILD_TOOLS_VERSION}/aapt2`;
 
 const upgrade: AndroidUpgrade = {
   packageName: "sh.jive.app",
@@ -33,6 +33,7 @@ const upgrade: AndroidUpgrade = {
 interface Device {
   readonly apkRuntime?: string;
   readonly apkPackage?: string;
+  readonly apkVersionCode?: string;
   readonly refusesUpgrade?: boolean;
   readonly wipesDataOnUpgrade?: boolean;
   readonly reinstallsOnUpgrade?: boolean;
@@ -49,10 +50,9 @@ function proveOn(device: Device, request: AndroidUpgrade = upgrade) {
     commands.push([input.command.replace(`${ANDROID_HOME}/`, ""), ...input.args].join(" "));
     const ok = (stdout: string): ProcessResult => ({ exitCode: 0, stdout, stderr: "" });
     const [first, second] = input.args;
-    if (input.command === apkanalyzer) {
-      if (second === "application-id") return ok(`${device.apkPackage ?? "sh.jive.app"}\n`);
-      if (second === "version-code") return ok("13\n");
-      return ok(`${device.apkRuntime ?? "0.9.0"}\n`);
+    if (input.command === aapt2) {
+      if (second === "badging") return ok(`package: name='${device.apkPackage ?? "sh.jive.app"}' versionCode='${device.apkVersionCode ?? "13"}' versionName='0.9.0'\nminSdkVersion:'24'\n`);
+      return ok(`Binary APK\nPackage name=sh.jive.app id=7f\n    resource 0x7f0f0062 string/expo_runtime_version\n      () "${device.apkRuntime ?? "0.9.0"}"\n`);
     }
     if (input.command !== adb) return ok("");
     if (first === "install" && second === "-r") {
@@ -167,12 +167,28 @@ describe("prove", () => {
     expect(commands.some((command) => command.startsWith("background emulator/emulator -avd jive-upgrade-check -no-window"))).toBe(true);
   });
 
+  test("reads the new APK with aapt2, which reads the binary manifest, before installing the emulator", function* () {
+    const { commands } = yield* proveOn({});
+    expect(commands.slice(0, 5)).toEqual([
+      "sh -c yes | \"/sdk/cmdline-tools/latest/bin/sdkmanager\" --licenses > /dev/null",
+      `cmdline-tools/latest/bin/sdkmanager --install build-tools;${BUILD_TOOLS_VERSION}`,
+      `build-tools/${BUILD_TOOLS_VERSION}/aapt2 dump badging /work/upgrade.apk`,
+      `build-tools/${BUILD_TOOLS_VERSION}/aapt2 dump resources /work/upgrade.apk`,
+      `cmdline-tools/latest/bin/sdkmanager --install emulator platform-tools ${SYSTEM_IMAGE}`,
+    ]);
+  });
+
   test("checks the new APK is the app's and runs the runtime before starting any emulator", function* () {
     const runtime = yield* proveOn({ apkRuntime: "0.8.0" });
     expect(failureOf(runtime.exit)).toBe("the new APK carries runtime 0.8.0, not 0.9.0");
     expect(runtime.commands.some((command) => command.startsWith("background"))).toBe(false);
     const other = yield* proveOn({ apkPackage: "sh.jive.other" });
     expect(failureOf(other.exit)).toBe("the new APK is sh.jive.other, not sh.jive.app");
+  });
+
+  test("checks the version code the device runs after the upgrade against the one the new APK declares", function* () {
+    const { exit } = yield* proveOn({ apkVersionCode: "14" });
+    expect(failureOf(exit)).toBe("the device runs version code 13 after the upgrade, not build new-build's 14");
   });
 
   const refusals = [

@@ -1,4 +1,4 @@
-import type { Scope } from "effect";
+import type { Effect, Scope } from "effect";
 import type { EffectGen } from "effective-modules";
 
 export interface ProcessInput {
@@ -15,6 +15,12 @@ export interface ProcessResult {
   readonly stderr: string;
 }
 
+/** A command `background` started. */
+export interface BackgroundProcess {
+  /** Completes with the command's exit code when it exits. */
+  readonly exitCode: Effect.Effect<number, string>;
+}
+
 /**
  * Runs the command-line tools the hooks drive (Expo CLI, EAS CLI). Every child's stderr is forwarded to this
  * process's stderr as it arrives, because two hooks' stdout is parsed by the pipeline and must carry nothing
@@ -28,8 +34,8 @@ export interface IProcess {
   /** Runs a command whose output is only for the log, so its stdout is forwarded to stderr as well. */
   run(input: ProcessInput): EffectGen<void, string>;
   /**
-   * Starts a long-running command (an emulator) and returns at once. Its stdout and stderr both go to this process's
-   * stderr. It is killed, with its process group, when the scope closes.
+   * Starts a long-running command (an emulator) and returns at once, so the caller can watch for it exiting early. Its
+   * stdout and stderr both go to this process's stderr. It is killed, with its process group, when the scope closes.
    */
-  background(input: ProcessInput): EffectGen<void, string, Scope.Scope>;
+  background(input: ProcessInput): EffectGen<BackgroundProcess, string, Scope.Scope>;
 }

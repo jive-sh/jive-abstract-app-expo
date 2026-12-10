@@ -258,8 +258,13 @@ then, on the deploy runner:
    Expo writes there, `{"expo-channel-name":"production"}`, with their quotes unescaped, so it failed on
    @jive-sh/app's APKs for runtimes 0.8.0 and 0.9.0.
 2. Installs the Android emulator and a Google APIs system image (`system-images;android-35;google_apis;x86_64`) with
-   `sdkmanager`, opens KVM to the runner's user with passwordless `sudo`, and boots the emulator headless, with adb as
-   root.
+   `sdkmanager`, opens KVM to the runner's user with passwordless `sudo`, creates the emulator's AVD (its virtual
+   device) and boots it headless, with adb as root. `avdmanager` and the emulator both get `ANDROID_AVD_HOME` set to a
+   folder inside the check's own temporary folder, because without it they look for AVDs in different places on
+   GitHub's runners: cmdline-tools 20.0 writes under `$XDG_CONFIG_HOME/.android/avd`, which the runner image sets to
+   `$HOME/.config`, and emulator 37.3 looks only in `$ANDROID_AVD_HOME`, `$ANDROID_SDK_HOME/avd` and
+   `$HOME/.android/avd`. If the emulator exits before it finishes booting, the check fails at once and says so;
+   the emulator's own output, which says why, is in the deploy log.
 3. Installs the old APK, launches it from its launcher icon and writes a marker file into its private data.
 4. Installs the new APK over it with `adb install -r` and launches it.
 
@@ -281,8 +286,9 @@ writes, and `expo.android.package`, which the shell commands name, must be an
 [application id](https://developer.android.com/build/configure-app-module#set-application-id) (dot-separated segments
 of letters, digits and underscores, each starting with a letter), or the check fails before it downloads anything.
 
-The check needs an x86_64 runner with the Android SDK in `ANDROID_HOME`, Java for `sdkmanager`, passwordless `sudo` and
-KVM, which GitHub's `ubuntu-latest` runners have. How long it adds is not measured yet. The deploy logs the time of each
+The check needs an x86_64 runner with the Android SDK's command-line tools in `ANDROID_HOME`, Java for `sdkmanager`
+and `avdmanager`, passwordless `sudo` and KVM, which GitHub's `ubuntu-latest` runners have. It sets the AVD folder
+itself, so it doesn't depend on `HOME`, `XDG_CONFIG_HOME` or any other Android variable the runner sets. How long it adds is not measured yet. The deploy logs the time of each
 download, the emulator's install and boot, and the whole check, and the first live run's figures will be recorded here.
 
 ## Limitations and open questions
@@ -319,7 +325,8 @@ everything up to the point of contacting EAS:
   fake modules, the EAS module against `eas` CLI output recorded from a real project
   (`src/internal/modules/eas/recorded/`), the GraphQL client against a fake HTTP client, the upgrade check against a
   fake device that plays out each way an upgrade fails (a refused install, lost data, a reinstall, a crash, a wrong
-  runtime) and checks no build id or unsafe package name reaches the device's shell, the reading of an APK against
+  runtime, an emulator that exits before it boots), checks avdmanager and the emulator get the same AVD folder, and
+  checks no build id or unsafe package name reaches the device's shell, the reading of an APK against
   `aapt2` output recorded from @jive-sh/app's runtime 0.8.0 APK, reading the served `install-links.json` against a fake HTTP client, and the custom domain
   and credentials modules against a fake Expo API answering in the shapes of eas-cli 25.3.0's generated GraphQL
   types.
@@ -333,9 +340,20 @@ everything up to the point of contacting EAS:
 What only an app's own pipeline can test, against its real EAS project: that EAS accepts the token and
 serves each deployment at the predicted URL, the first production promotion, the native build itself, the
 installed app picking up the update, and the upgrade check on GitHub's runner: its passwordless `sudo` and KVM, and a
-real upgrade from one runtime's APK to the next. The check itself was run once, by hand, on an x86_64 Linux machine with
-KVM (0.10.1, 2026-12-10): with @jive-sh/app's runtime 0.8.0 APK as both builds, every step from `sdkmanager` to the
-marker passed in 344 s, 180 s of it the emulator's boot. Also untested live: the custom domain mutations' real responses
+real upgrade from one runtime's APK to the next. What has been run so far:
+
+- 0.10.1 on GitHub's ubuntu-26.04 runner (@jive-sh/app 0.62.1's deploy, 2026-12-10): `aapt2` read the new APK, then the
+  emulator exited at once with "Unknown AVD name", because `avdmanager` had written the AVD under
+  `$XDG_CONFIG_HOME/.android/avd` and the emulator looked in `$HOME/.android/avd`. The check then waited out its
+  10-minute boot limit. Nothing was named, because the check failed. An earlier hand run had passed only because it set
+  `ANDROID_AVD_HOME` itself, which the runner doesn't.
+- 0.10.2 by hand on an x86_64 Linux machine with KVM (2026-12-10), with the runner's environment reproduced (`HOME`,
+  `XDG_CONFIG_HOME=$HOME/.config`, `ANDROID_HOME`, `ANDROID_SDK_ROOT`, `JAVA_HOME`, and no other Android variable),
+  cmdline-tools 20.0, Java 25 and emulator 37.3.10: with @jive-sh/app's runtime 0.8.0 APK as both builds, every step
+  from `sdkmanager` to the marker passed in 287 s, 159 s of it the emulator's boot. The same environment with 0.10.1's
+  commands reproduced the runner's "Unknown AVD name" failure.
+
+Also untested live: the custom domain mutations' real responses
 and their refusal on a free plan, whether a Developer-role token may register a domain and read credentials,
 the format EAS stores fingerprints in (normalized to `AA:BB:…` either way), and whether EAS Build turns on
 the Associated Domains capability on the Apple App ID from the entitlement in a pipeline that is not signed

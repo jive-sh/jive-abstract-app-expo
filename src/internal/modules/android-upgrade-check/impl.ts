@@ -85,7 +85,12 @@ export class AndroidUpgradeCheckImpl extends implementing(appExpoModules.Android
     yield* this.run({ command: tools.sdkmanager, args: ["--install", `build-tools;${BUILD_TOOLS_VERSION}`] });
     const upgradeVersionCode = yield* this.checkUpgradeApk({ tools, apk: upgradeApk, packageName, runtimeVersion: upgrade.runtimeVersion });
 
-    yield* this.startEmulator(tools);
+    // avdmanager and the emulator each find the AVD folder their own way: cmdline-tools 20.0 looks under
+    // $XDG_CONFIG_HOME/.android first, which GitHub's ubuntu runners set, while emulator 37.3 never reads
+    // XDG_CONFIG_HOME. ANDROID_AVD_HOME is the one place both read first.
+    const avdHome = join(folder, "avd");
+    yield* pipe(this.getDependency(FileSystem.FileSystem).makeDirectory(avdHome), Effect.mapError((e) => `Cannot make a folder for the emulator's AVD: ${e.message}`));
+    yield* this.startEmulator({ tools, avdHome });
 
     yield* this.adb(tools, ["install", installedApk], `install build ${installed.buildId}`);
     yield* this.launch({ tools, packageName, build: installed.buildId });
@@ -140,8 +145,13 @@ export class AndroidUpgradeCheckImpl extends implementing(appExpoModules.Android
     return versionCode;
   }
 
-  /** Installs the emulator and its system image, boots it headless with adb as root, and shuts it down when the scope closes. */
-  private *startEmulator(tools: SdkTools): EffectGen<void, string, Scope.Scope> {
+  /**
+   * Installs the emulator and its system image, creates its AVD in `avdHome`, boots it headless with adb as root, and
+   * shuts it down when the scope closes.
+   */
+  private *startEmulator(input: { readonly tools: SdkTools; readonly avdHome: string }): EffectGen<void, string, Scope.Scope> {
+    const { tools } = input;
+    const avdEnv = { ANDROID_AVD_HOME: input.avdHome };
     const startedAt = Date.now();
     yield* this.run({ command: tools.sdkmanager, args: ["--install", "emulator", "platform-tools", SYSTEM_IMAGE] });
     // The emulator needs KVM, which GitHub's Linux runners have but don't open to the runner's user.
@@ -152,19 +162,28 @@ export class AndroidUpgradeCheckImpl extends implementing(appExpoModules.Android
       }))(),
       Effect.mapError((reason) => `The emulator needs KVM, opened with passwordless sudo as on GitHub's Linux runners; this runner refused: ${reason}`),
     );
-    yield* this.run({ command: "sh", args: ["-c", `echo no | "${tools.avdmanager}" create avd --force --name ${AVD_NAME} --package "${SYSTEM_IMAGE}" --device pixel_6`] });
+    yield* this.dependencies.Process.run({
+      command: "sh",
+      args: ["-c", `echo no | "${tools.avdmanager}" create avd --force --name ${AVD_NAME} --package "${SYSTEM_IMAGE}" --device pixel_6`],
+      cwd: process.cwd(),
+      env: avdEnv,
+    });
     yield* Effect.log(`android: installed the emulator in ${seconds(startedAt)}`);
 
     const bootStartedAt = Date.now();
-    const processes = this.dependencies.Process;
-    yield* processes.background({
+    const emulator = yield* this.dependencies.Process.background({
       command: tools.emulator,
       args: ["-avd", AVD_NAME, "-no-window", "-no-audio", "-no-boot-anim", "-no-snapshot", "-wipe-data", "-gpu", "swiftshader_indirect"],
       cwd: process.cwd(),
-      env: {},
+      env: avdEnv,
     });
+    const exitedBeforeBoot = pipe(
+      emulator.exitCode,
+      Effect.flatMap((code) => Effect.fail(`the emulator exited with code ${code} before it finished booting; its output above says why`)),
+    );
     yield* pipe(
       effunct(() => this.waitForBoot(tools))(),
+      Effect.raceFirst(exitedBeforeBoot),
       Effect.timeoutOrElse({ duration: BOOT_LIMIT, orElse: () => Effect.fail(`the emulator did not finish booting in ${Duration.format(BOOT_LIMIT)}`) }),
     );
     yield* this.adb(tools, ["root"], "restart adb as root");

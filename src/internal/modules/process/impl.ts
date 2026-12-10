@@ -2,7 +2,7 @@ import { Effect, Scope, Stream, pipe } from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import { implementing, type EffectGen } from "effective-modules";
 import { appExpoModules } from "../index";
-import type { IProcess, ProcessInput, ProcessResult } from "./interface";
+import type { BackgroundProcess, IProcess, ProcessInput, ProcessResult } from "./interface";
 
 function describe(input: ProcessInput): string {
   return [input.command, ...input.args].join(" ");
@@ -39,7 +39,7 @@ export class ProcessImpl extends implementing(appExpoModules.Process).uses(Child
     if (result.exitCode !== 0) return yield* Effect.fail(`${describe(input)} exited with code ${result.exitCode}`);
   }
 
-  *background(input: ProcessInput): EffectGen<void, string, Scope.Scope> {
+  *background(input: ProcessInput): EffectGen<BackgroundProcess, string, Scope.Scope> {
     const handle = yield* pipe(
       this.getDependency(ChildProcessSpawner.ChildProcessSpawner).spawn(ChildProcess.make(input.command, [...input.args], {
         cwd: input.cwd,
@@ -53,6 +53,9 @@ export class ProcessImpl extends implementing(appExpoModules.Process).uses(Child
     );
     // The emulator prints why it can't start (an unknown AVD, no KVM) on stdout; this process's stdout isn't the log.
     yield* Effect.forkScoped(Effect.ignore(forwardToStderr(handle.stdout)));
+    return {
+      exitCode: pipe(handle.exitCode, Effect.map(Number), Effect.mapError((e) => `Lost track of ${describe(input)}: ${e.message}`)),
+    };
   }
 
   private *spawn(input: ProcessInput, options: { readonly forwardStdout: boolean }): EffectGen<ProcessResult, string> {

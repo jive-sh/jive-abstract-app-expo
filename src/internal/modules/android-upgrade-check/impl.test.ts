@@ -40,14 +40,20 @@ interface Device {
   readonly crashesAfterUpgrade?: boolean;
   readonly diesAfterUpgrade?: boolean;
   readonly adbUser?: string;
+  /** The emulator exits with this code at once, as it does for an AVD it can't find, and never boots. */
+  readonly emulatorExitCode?: number;
 }
 
 function proveOn(device: Device, request: AndroidUpgrade = upgrade) {
   const commands: Array<string> = [];
+  /** The environment each command was given on top of this process's own, by the tool it ran. */
+  const environments: Array<{ readonly command: string; readonly env: Readonly<Record<string, string>> }> = [];
+  const directories: Array<string> = [];
   const downloads: Array<string> = [];
   const state = { installed: "none" as "none" | "old" | "new", versionCode: "0", firstInstallTime: "", marker: "" };
   const answer = (input: ProcessInput): ProcessResult => {
     commands.push([input.command.replace(`${ANDROID_HOME}/`, ""), ...input.args].join(" "));
+    environments.push({ command: [input.command, ...input.args].join(" "), env: input.env });
     const ok = (stdout: string): ProcessResult => ({ exitCode: 0, stdout, stderr: "" });
     const [first, second] = input.args;
     if (input.command === aapt2) {
@@ -69,7 +75,7 @@ function proveOn(device: Device, request: AndroidUpgrade = upgrade) {
       state.firstInstallTime = "2026-12-10 06:28:00";
       return ok("Success\n");
     }
-    if (first === "shell" && second === "getprop") return ok("1\n");
+    if (first === "shell" && second === "getprop") return ok(device.emulatorExitCode === undefined ? "1\n" : "\n");
     if (first === "shell" && second === "id") return ok(`${device.adbUser ?? "0"}\n`);
     if (first === "shell" && second?.startsWith("echo ")) {
       state.marker = second.slice("echo ".length).split(" ")[0]!;
@@ -101,7 +107,11 @@ function proveOn(device: Device, request: AndroidUpgrade = upgrade) {
       const result = answer(input);
       if (result.exitCode !== 0) return yield* Effect.fail(failure(input, result));
     },
-    *background(input) { commands.push(["background", input.command.replace(`${ANDROID_HOME}/`, ""), ...input.args].join(" ")); },
+    *background(input) {
+      commands.push(["background", input.command.replace(`${ANDROID_HOME}/`, ""), ...input.args].join(" "));
+      environments.push({ command: [input.command, ...input.args].join(" "), env: input.env });
+      return { exitCode: device.emulatorExitCode === undefined ? Effect.never : Effect.succeed(device.emulatorExitCode) };
+    },
   });
   const client = HttpClient.make((request, url) => Effect.sync(() => {
     downloads.push(url.href);
@@ -109,6 +119,7 @@ function proveOn(device: Device, request: AndroidUpgrade = upgrade) {
   }));
   const fileSystem = FileSystem.layerNoop({
     makeTempDirectoryScoped: () => Effect.succeed("/work"),
+    makeDirectory: (path) => Effect.sync(() => { directories.push(path); }),
     writeFile: () => Effect.void,
   });
   const program = Effect.gen(function* () {
@@ -123,7 +134,7 @@ function proveOn(device: Device, request: AndroidUpgrade = upgrade) {
   });
   return pipe(
     program,
-    Effect.map((exit) => ({ exit, commands, downloads })),
+    Effect.map((exit) => ({ exit, commands, downloads, environments, directories })),
     Effect.provide(pipe(
       AndroidUpgradeCheckImpl.Layer,
       Layer.provide(Layer.mergeAll(processes, Layer.succeed(HttpClient.HttpClient, client), fileSystem)),
@@ -189,6 +200,22 @@ describe("prove", () => {
   test("checks the version code the device runs after the upgrade against the one the new APK declares", function* () {
     const { exit } = yield* proveOn({ apkVersionCode: "14" });
     expect(failureOf(exit)).toBe("the device runs version code 13 after the upgrade, not build new-build's 14");
+  });
+
+  test("gives avdmanager and the emulator one AVD folder inside its own temp folder, and nothing else of its own", function* () {
+    const { exit, environments, directories } = yield* proveOn({});
+    expect(Exit.isSuccess(exit)).toBe(true);
+    expect(directories).toEqual(["/work/avd"]);
+    const avdmanager = environments.filter(({ command }) => command.includes("/cmdline-tools/latest/bin/avdmanager"));
+    const emulator = environments.filter(({ command }) => command.startsWith(`${ANDROID_HOME}/emulator/emulator `));
+    expect(avdmanager.map(({ env }) => env)).toEqual([{ ANDROID_AVD_HOME: "/work/avd" }]);
+    expect(emulator.map(({ env }) => env)).toEqual([{ ANDROID_AVD_HOME: "/work/avd" }]);
+  });
+
+  test("fails as soon as the emulator exits, instead of waiting out the boot limit", function* () {
+    const { exit, commands } = yield* proveOn({ emulatorExitCode: 1 });
+    expect(failureOf(exit)).toBe("the emulator exited with code 1 before it finished booting; its output above says why");
+    expect(commands.some((command) => command.includes("install /work/installed.apk"))).toBe(false);
   });
 
   const refusals = [

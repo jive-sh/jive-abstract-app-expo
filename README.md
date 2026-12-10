@@ -148,7 +148,7 @@ role is enough to create the project with `eas init` and to deploy, though not t
 | `audit` | Checks every environment has a web export. Replace this script to run the app's own tests. |
 | `deploy:plan` | Plans a deploy (`{"deploy":true,"url":…}`) to the environment's web URL, derived from configuration alone (table below). |
 | `upload-artifacts` | Nothing; the pipeline's artifact already carries `dist/`. |
-| `deploy` | In order: for each native platform, runs `eas build` if no build of the environment's profile exists for the runtime version; with `"distribution": "internal"`, waits for that build to finish and writes `install-links.json` into the export (below); with a domain, writes the domain's `.well-known` files into the export; runs `eas deploy` for the export and fails if EAS reports a URL other than the one `deploy:plan` printed; for production with a domain, registers it on the EAS project and reports its DNS records; last, runs `eas update` to the environment's channel for each native platform, bundling into `dist/eas-update` so the other environments' web exports survive. Previews skip the native steps. |
+| `deploy` | In order: for each native platform, runs `eas build` if no build of the environment's profile exists for the runtime version; with `"distribution": "internal"`, waits for that build to finish, proves in an Android emulator that a new Android build upgrades the one `install-links.json` names today (below), and writes `install-links.json` into the export; with a domain, writes the domain's `.well-known` files into the export; runs `eas deploy` for the export and fails if EAS reports a URL other than the one `deploy:plan` printed; for production with a domain, registers it on the EAS project and reports its DNS records; last, runs `eas update` to the environment's channel for each native platform, bundling into `dist/eas-update` so the other environments' web exports survive. Previews skip the native steps. |
 
 Where each environment's web app is served:
 
@@ -244,6 +244,43 @@ own to tell that a newer build exists and fetch `artifactUrl`.
 EAS expires internal builds after 90 days, so a link older than that answers with an expired build until a version
 bump makes a new one. A store build writes no file, since it installs from the stores.
 
+### The upgrade check
+
+Before a deploy names a new Android build in `install-links.json`, it proves that build upgrades the one phones have
+installed, which is the build the environment's site names today. The deploy reads that file from where EAS serves the
+environment (`https://<subdomain>.expo.app/install-links.json` for production, even with a domain, or the alias's URL),
+then, on the deploy runner:
+
+1. Downloads both builds' APKs, and checks with `apkanalyzer` that the new one is `expo.android.package` and carries the
+   runtime version the deploy names.
+2. Installs the Android emulator and a Google APIs system image (`system-images;android-35;google_apis;x86_64`) with
+   `sdkmanager`, opens KVM to the runner's user with passwordless `sudo`, and boots the emulator headless, with adb as
+   root.
+3. Installs the old APK, launches it from its launcher icon and writes a marker file into its private data.
+4. Installs the new APK over it with `adb install -r` and launches it.
+
+It passes only when Android accepts the install, the marker and the app's first-install time are unchanged (an
+upgrade, not a new install, so the app keeps its data and its sign-in), the device runs the new APK's version code, and
+both apps are still running, with no crash in the crash log, 15 seconds after their launch. Otherwise the deploy fails
+with the step that broke and its output, before `install-links.json`, the website or the over-the-air update change, so
+phones are never told about a build that can't replace theirs. The emulator and the APKs last only for the check.
+
+It is skipped only when there is nothing to upgrade: a deploy that names the build already named (an over-the-air update
+only), and a site that serves no `install-links.json` yet (the first native deploy). EAS Hosting answers a file a
+deployment lacks with the app's HTML page and HTTP 200, so any answer that isn't JSON, like a 404, means no file, and
+the deploy logs that it found none. A JSON answer that isn't an install-links.json fails the deploy. A file written before 0.9.0 names
+its build without the APK, so the deploy asks EAS for that build's APK (`eas build:view`) and fails when EAS can't give
+it, rather than name a build it hasn't proven. iOS builds are not checked.
+
+Nothing the deploy reads from the site or EAS reaches the emulator's shell: the marker is a fixed value the check
+writes, and `expo.android.package`, which the shell commands name, must be an
+[application id](https://developer.android.com/build/configure-app-module#set-application-id) (dot-separated segments
+of letters, digits and underscores, each starting with a letter), or the check fails before it downloads anything.
+
+The check needs a runner with the Android SDK in `ANDROID_HOME`, Java for `apkanalyzer`, passwordless `sudo` and KVM,
+which GitHub's `ubuntu-latest` runners have. How long it adds is not measured yet. The deploy logs the time of each
+download, the emulator's install and boot, and the whole check, and the first live run's figures will be recorded here.
+
 ## Limitations and open questions
 
 - **Previews deploy the web app only.** A native preview would need a build listening on a per-pull-request
@@ -276,7 +313,9 @@ everything up to the point of contacting EAS:
 - Unit tests (`src/**/*.test.ts`) cover the manifest rules, URL and id derivation, the generated `eas.json`
   and `app.config.cjs` (evaluated the way Expo calls it), the `.well-known` files, the deploy sequence against
   fake modules, the EAS module against `eas` CLI output recorded from a real project
-  (`src/internal/modules/eas/recorded/`), the GraphQL client against a fake HTTP client, and the custom domain
+  (`src/internal/modules/eas/recorded/`), the GraphQL client against a fake HTTP client, the upgrade check against a
+  fake device that plays out each way an upgrade fails (a refused install, lost data, a reinstall, a crash, a wrong
+  runtime) and checks no build id or unsafe package name reaches the device's shell, reading the served `install-links.json` against a fake HTTP client, and the custom domain
   and credentials modules against a fake Expo API answering in the shapes of eas-cli 25.3.0's generated GraphQL
   types.
 - `test/hooks.test.ts` runs `get-config`, `build`, `audit` and `deploy:plan` against the fixture app in
@@ -287,8 +326,9 @@ everything up to the point of contacting EAS:
   EAS project.
 
 What only an app's own pipeline can test, against its real EAS project: that EAS accepts the token and
-serves each deployment at the predicted URL, the first production promotion, the native build itself, and
-the installed app picking up the update. Also untested live: the custom domain mutations' real responses
+serves each deployment at the predicted URL, the first production promotion, the native build itself, the
+installed app picking up the update, and the upgrade check's emulator: the SDK commands, the boot, root, and the output
+formats of `dumpsys package`, the crash log and `apkanalyzer` as a real emulator prints them. Also untested live: the custom domain mutations' real responses
 and their refusal on a free plan, whether a Developer-role token may register a domain and read credentials,
 the format EAS stores fingerprints in (normalized to `AA:BB:…` either way), and whether EAS Build turns on
 the Associated Domains capability on the Apple App ID from the entitlement in a pipeline that is not signed

@@ -1,3 +1,4 @@
+import { Effect, Schema, SchemaIssue, pipe } from "effect";
 import type { NativePlatform } from "../public/manifest";
 
 /**
@@ -28,4 +29,33 @@ export function buildPageUrl(input: { readonly owner: string; readonly slug: str
 
 export function renderInstallLinks(links: InstallLinks): string {
   return `${JSON.stringify(links, null, 2)}\n`;
+}
+
+/**
+ * install-links.json as a site serves it. Files written before 0.9.0 of this abstract name neither the runtime version
+ * nor the APK, so both may be missing; fields this abstract doesn't write are ignored.
+ */
+const PublishedLink = Schema.Struct({
+  buildId: Schema.NonEmptyString,
+  runtimeVersion: Schema.OptionFromOptionalKey(Schema.NonEmptyString),
+  artifactUrl: Schema.OptionFromOptionalKey(Schema.NonEmptyString),
+});
+const PublishedInstallLinksSchema = Schema.Struct({
+  android: Schema.OptionFromOptionalKey(PublishedLink),
+  ios: Schema.OptionFromOptionalKey(PublishedLink),
+});
+export type PublishedInstallLinks = typeof PublishedInstallLinksSchema.Type;
+export type PublishedLink = typeof PublishedLink.Type;
+
+const formatSchemaError = SchemaIssue.makeFormatterDefault();
+
+/** Decodes the text of a served install-links.json, failing with a readable reason when it is not one. */
+export function parsePublishedInstallLinks(text: string): Effect.Effect<PublishedInstallLinks, string> {
+  return pipe(
+    Effect.try({ try: () => JSON.parse(text) as unknown, catch: () => "it is not JSON" }),
+    Effect.flatMap((json) => pipe(
+      Schema.decodeUnknownEffect(PublishedInstallLinksSchema, { onExcessProperty: "ignore" })(json),
+      Effect.mapError((e) => formatSchemaError(e.issue)),
+    )),
+  );
 }

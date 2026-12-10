@@ -1,5 +1,5 @@
 import { Effect, FileSystem, Option, pipe } from "effect";
-import { implementing, type EffectGen } from "effective-modules";
+import { effunct, implementing, type EffectGen } from "effective-modules";
 import type { PipelineContext } from "jive-abstract-library";
 import { dirname, join } from "node:path";
 import { webExportDir } from "../../common/web-export";
@@ -12,7 +12,14 @@ import {
   renderAssetLinks,
 } from "../../linking/well-known";
 import { nativeChannel } from "../../native/eas-json";
-import { INSTALL_LINKS_PATH, buildPageUrl, renderInstallLinks, type InstallLink } from "../../native/install-links";
+import {
+  INSTALL_LINKS_PATH,
+  buildPageUrl,
+  renderInstallLinks,
+  type InstallLink,
+  type PublishedInstallLinks,
+  type PublishedLink,
+} from "../../native/install-links";
 import { ABSTRACT_KEY, PREVIEW_ENVIRONMENT, type AppExpoConfig, type NativePlatform } from "../../public/manifest";
 import type { NativeBuild } from "../eas/interface";
 import type { AppConfig } from "../expo/interface";
@@ -25,6 +32,8 @@ export class DeployerImpl extends implementing(appExpoModules.Deployer).uses(
   appExpoModules.Eas,
   appExpoModules.CustomDomains,
   appExpoModules.SigningCredentials,
+  appExpoModules.SiteInstallLinks,
+  appExpoModules.AndroidUpgradeCheck,
   FileSystem.FileSystem,
 ) implements IDeployer {
   *deploy({ environment, context }: { readonly environment: string; readonly context: PipelineContext }): EffectGen<void, string> {
@@ -39,6 +48,11 @@ export class DeployerImpl extends implementing(appExpoModules.Deployer).uses(
     const { platforms } = config.native;
     const updatesNativeApps = environment !== PREVIEW_ENVIRONMENT && platforms.length > 0;
     const appConfig = platforms.length > 0 || Option.isSome(config.domain) ? Option.some(yield* Expo.readAppConfig()) : Option.none<AppConfig>();
+    // Where EAS serves this environment, before and after the upload. EAS reports production at its expo.app URL
+    // even when a custom domain is set, and that URL answers whatever the domain's DNS says.
+    const servedAt = Option.isSome(config.domain) && plan.value.promotion._tag === "Production"
+      ? productionExpoAppUrl(config.web.subdomain)
+      : plan.value.url;
 
     // Builds start first: a project's first one generates its Android keystore, whose fingerprint the web
     // export's assetlinks.json must carry from the first release on.
@@ -48,6 +62,10 @@ export class DeployerImpl extends implementing(appExpoModules.Deployer).uses(
       if (Option.isNone(runtimeVersion)) return yield* Effect.fail("expo.runtimeVersion is not set; build should have stopped on this");
       if (Option.isNone(owner)) return yield* Effect.fail("expo.owner is not set; build should have stopped on this");
       const installLinks: Partial<Record<NativePlatform, InstallLink>> = {};
+      // What phones were told to install until now, read before this deploy replaces it.
+      const published = config.native.distribution === "internal" && platforms.includes("android")
+        ? yield* this.dependencies.SiteInstallLinks.read({ siteUrl: servedAt })
+        : Option.none<PublishedInstallLinks>();
       for (const platform of platforms) {
         const profile = nativeChannel(environment);
         const existing = yield* Eas.findBuild({ platform, profile, runtimeVersion: runtimeVersion.value });
@@ -66,6 +84,13 @@ export class DeployerImpl extends implementing(appExpoModules.Deployer).uses(
           build = yield* Eas.waitForBuild({ buildId: build.id });
         }
         if (Option.isNone(build.artifactUrl)) return yield* Effect.fail(`EAS reports build ${build.id} finished without a download link`);
+        if (platform === "android") {
+          yield* this.proveAndroidUpgrade({
+            installed: Option.flatMap(published, ({ android }) => android),
+            build: { buildId: build.id, artifactUrl: build.artifactUrl.value, runtimeVersion: runtimeVersion.value },
+            packageName: appConfig.value.androidPackage,
+          });
+        }
         installLinks[platform] = {
           buildId: build.id,
           url: buildPageUrl({ owner: owner.value, slug, buildId: build.id }),
@@ -91,14 +116,11 @@ export class DeployerImpl extends implementing(appExpoModules.Deployer).uses(
       easEnvironment: settings.value.easEnvironment,
     });
     // deploy:plan already announced a URL, and the pipeline links to it; EAS reporting another means that
-    // link would mislead. EAS reports production at its expo.app URL even when a custom domain is set.
-    const expected = Option.isSome(config.domain) && plan.value.promotion._tag === "Production"
-      ? productionExpoAppUrl(config.web.subdomain)
-      : plan.value.url;
-    if (new URL(deployment.url).href !== new URL(expected).href) {
-      return yield* Effect.fail(`EAS served deployment ${deployment.identifier} at ${deployment.url}, but deploy:plan announced ${expected}`);
+    // link would mislead.
+    if (new URL(deployment.url).href !== new URL(servedAt).href) {
+      return yield* Effect.fail(`EAS served deployment ${deployment.identifier} at ${deployment.url}, but deploy:plan announced ${servedAt}`);
     }
-    yield* Effect.log(`Deployed ${deployment.identifier}; ${environment} is live at ${expected}`);
+    yield* Effect.log(`Deployed ${deployment.identifier}; ${environment} is live at ${servedAt}`);
 
     if (Option.isSome(config.domain) && plan.value.promotion._tag === "Production" && Option.isSome(appConfig)) {
       const projectId = yield* this.projectId(appConfig.value);
@@ -152,6 +174,45 @@ export class DeployerImpl extends implementing(appExpoModules.Deployer).uses(
     }
 
     for (const { path, content } of files) yield* this.writeExportFile({ exportDir, path, content });
+  }
+
+  /**
+   * Before an Android build is named in install-links.json, proves in an emulator that it upgrades the build named
+   * there today, so a build phones can't install over the one they have never reaches them. A deploy naming the
+   * same build again (an over-the-air update only) has nothing to prove, and neither has the first one. A file that
+   * names a build without its APK (written before 0.9.0) gets that build's APK from EAS, and fails the deploy when EAS
+   * has none, so no build is named without the proof.
+   */
+  private *proveAndroidUpgrade(input: {
+    readonly installed: Option.Option<PublishedLink>;
+    readonly build: { readonly buildId: string; readonly artifactUrl: string; readonly runtimeVersion: string };
+    readonly packageName: Option.Option<string>;
+  }): EffectGen<void, string> {
+    const { build } = input;
+    if (Option.isNone(input.installed)) {
+      yield* Effect.log(`android: install-links.json names no Android build yet, so build ${build.buildId} has nothing to upgrade`);
+      return;
+    }
+    const installed = input.installed.value;
+    if (installed.buildId === build.buildId) return;
+    if (Option.isNone(input.packageName)) return yield* Effect.fail("expo.android.package is not set; build should have stopped on this");
+    let installedApk: string;
+    if (Option.isSome(installed.artifactUrl)) {
+      installedApk = installed.artifactUrl.value;
+    } else {
+      yield* Effect.log(`android: install-links.json names build ${installed.buildId} without its APK (written before jive-abstract-app-expo 0.9.0); asking EAS for it`);
+      const found = yield* pipe(
+        effunct(() => this.dependencies.Eas.waitForBuild({ buildId: installed.buildId }))(),
+        Effect.mapError((reason) => `install-links.json names build ${installed.buildId}, whose APK EAS can't give, so build ${build.buildId} can't be proven to upgrade it: ${reason}`),
+      );
+      if (Option.isNone(found.artifactUrl)) return yield* Effect.fail(`EAS reports build ${installed.buildId} finished without a download link`);
+      installedApk = found.artifactUrl.value;
+    }
+    yield* this.dependencies.AndroidUpgradeCheck.prove({
+      packageName: input.packageName.value,
+      installed: { buildId: installed.buildId, artifactUrl: installedApk },
+      upgrade: build,
+    });
   }
 
   /** Writes a file into the web export about to be uploaded, at `path` relative to the export's root. */

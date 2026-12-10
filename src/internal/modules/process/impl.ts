@@ -1,4 +1,4 @@
-import { Effect, Stream, pipe } from "effect";
+import { Effect, Scope, Stream, pipe } from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import { implementing, type EffectGen } from "effective-modules";
 import { appExpoModules } from "../index";
@@ -37,6 +37,20 @@ export class ProcessImpl extends implementing(appExpoModules.Process).uses(Child
   *run(input: ProcessInput): EffectGen<void, string> {
     const result = yield* this.spawn(input, { forwardStdout: true });
     if (result.exitCode !== 0) return yield* Effect.fail(`${describe(input)} exited with code ${result.exitCode}`);
+  }
+
+  *background(input: ProcessInput): EffectGen<void, string, Scope.Scope> {
+    yield* pipe(
+      this.getDependency(ChildProcessSpawner.ChildProcessSpawner).spawn(ChildProcess.make(input.command, [...input.args], {
+        cwd: input.cwd,
+        env: input.env,
+        extendEnv: true,
+        stdin: "ignore",
+        stdout: "ignore",
+        stderr: "inherit",
+      })),
+      Effect.mapError((e) => `Cannot start ${describe(input)}: ${e.message}`),
+    );
   }
 
   private *spawn(input: ProcessInput, options: { readonly forwardStdout: boolean }): EffectGen<ProcessResult, string> {

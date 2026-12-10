@@ -12,7 +12,10 @@ import { ExpoImpl } from "../expo/impl";
 import type { AppConfig } from "../expo/interface";
 import { AppExpoModules, appExpoModules } from "../index";
 import { PackageImpl } from "../package/impl";
+import type { PublishedInstallLinks } from "../../native/install-links";
+import { AndroidUpgradeCheckImpl } from "../android-upgrade-check/impl";
 import { SigningCredentialsImpl } from "../signing-credentials/impl";
+import { SiteInstallLinksImpl } from "../site-install-links/impl";
 import { DeployerImpl } from "./impl";
 
 function test(name: string, body: () => EffectGen<void, any, never>) {
@@ -87,8 +90,16 @@ function deployWith(input: {
   readonly existingBuild?: Option.Option<NativeBuild>;
   readonly fingerprints?: ReadonlyArray<string>;
   readonly appleTeamId?: Option.Option<string>;
+  /** The install-links.json the site serves before this deploy. */
+  readonly published?: Option.Option<PublishedInstallLinks>;
+  /** Why the emulator check refuses the upgrade, when it does. */
+  readonly upgradeRefusal?: string;
+  /** Builds whose APK EAS can no longer give (expired, or never finished). */
+  readonly buildsEasCannotGive?: ReadonlyArray<string>;
+  /** Receives every call as it happens, so a test can see how far a failed deploy got. */
+  readonly seen?: Array<Call>;
 }): Effect.Effect<ReadonlyArray<Call>, string> {
-  const calls: Array<Call> = [];
+  const calls: Array<Call> = input.seen ?? [];
   const record = (method: string, request: unknown) => { calls.push({ method, input: request }); };
   const eas = EasImpl.mockLayer({
     *deployWeb(request): EffectGen<WebDeployment, string> {
@@ -105,6 +116,7 @@ function deployWith(input: {
     },
     *waitForBuild(request): EffectGen<NativeBuild, string> {
       record("waitForBuild", request);
+      if (input.buildsEasCannotGive?.includes(request.buildId) === true) return yield* Effect.fail(`build ${request.buildId} ended EXPIRED`);
       return { id: request.buildId, status: "FINISHED", artifactUrl: Option.some(`https://expo.dev/artifacts/eas/${request.buildId}.apk`) };
     },
     *publishUpdate(request): EffectGen<void, string> {
@@ -131,6 +143,18 @@ function deployWith(input: {
     makeDirectory: () => Effect.void,
     writeFileString: (path, content) => Effect.sync(() => record("writeFile", { path, content: JSON.parse(content) })),
   });
+  const siteInstallLinks = SiteInstallLinksImpl.mockLayer({
+    *read(request): EffectGen<Option.Option<PublishedInstallLinks>, string> {
+      record("readInstallLinks", request);
+      return input.published ?? Option.none();
+    },
+  });
+  const upgradeCheck = AndroidUpgradeCheckImpl.mockLayer({
+    *prove(request): EffectGen<void, string> {
+      record("proveAndroidUpgrade", request);
+      if (input.upgradeRefusal !== undefined) return yield* Effect.fail(input.upgradeRefusal);
+    },
+  });
   const pkg = PackageImpl.mockLayer({ *load(): EffectGen<PackageJson, string> { return input.packageJson ?? packageJson({ domain: null }); } });
   const expo = ExpoImpl.mockLayer({ *readAppConfig(): EffectGen<AppConfig, string> { return appConfig; } });
   return pipe(
@@ -138,7 +162,7 @@ function deployWith(input: {
       yield* (yield* appExpoModules.Deployer).deploy({ environment: input.environment, context: input.context });
     })(),
     Effect.map(() => calls),
-    Effect.provide(pipe(DeployerImpl.Layer, Layer.provide(Layer.mergeAll(eas, credentials, customDomains, fileSystem, pkg, expo)))),
+    Effect.provide(pipe(DeployerImpl.Layer, Layer.provide(Layer.mergeAll(eas, credentials, customDomains, siteInstallLinks, upgradeCheck, fileSystem, pkg, expo)))),
   );
 }
 
@@ -148,21 +172,21 @@ const writtenPaths = (calls: ReadonlyArray<Call>) => calls.filter(({ method }) =
 describe("deploy", () => {
   test("a branch environment starts the Android build it lacks, deploys its web export, then publishes an update to its channel", function* () {
     const calls = yield* deployWith({ environment: "Staging", context: commit, servedUrl: "https://my-app--staging.expo.app" });
-    expect(methods(calls)).toEqual(["findBuild", "startBuild", "waitForBuild", "writeFile", "deployWeb", "publishUpdate"]);
-    expect(calls[0]!.input).toEqual({ platform: "android", profile: "staging", runtimeVersion: "1.0.0" });
-    expect(calls[2]!.input).toEqual({ buildId: "new-build" });
-    expect(calls[3]!.input).toEqual({
+    expect(methods(calls)).toEqual(["readInstallLinks", "findBuild", "startBuild", "waitForBuild", "writeFile", "deployWeb", "publishUpdate"]);
+    expect(calls[1]!.input).toEqual({ platform: "android", profile: "staging", runtimeVersion: "1.0.0" });
+    expect(calls[3]!.input).toEqual({ buildId: "new-build" });
+    expect(calls[4]!.input).toEqual({
       path: "dist/web/Staging/install-links.json",
       content: { android: { buildId: "new-build", url: "https://expo.dev/accounts/jive-sh/projects/my-app/builds/new-build", runtimeVersion: "1.0.0", artifactUrl: "https://expo.dev/artifacts/eas/new-build.apk" } },
     });
-    expect(calls[4]!.input).toEqual({
+    expect(calls[5]!.input).toEqual({
       exportDir: "dist/web/Staging",
       subdomain: "my-app",
       id: "alias-staging-1a2b3c4d",
       promotion: Promotion.Alias({ alias: "staging" }),
       easEnvironment: "preview",
     });
-    expect(calls[5]!.input).toEqual({
+    expect(calls[6]!.input).toEqual({
       platform: "android",
       channel: "staging",
       easEnvironment: "preview",
@@ -178,8 +202,8 @@ describe("deploy", () => {
       servedUrl: "https://my-app.expo.app",
       existingBuild: Option.some({ id: "old-build", status: "FINISHED", artifactUrl: Option.some("https://expo.dev/artifacts/eas/old-build.apk") }),
     });
-    expect(methods(calls)).toEqual(["findBuild", "writeFile", "deployWeb", "publishUpdate"]);
-    expect(calls[1]!.input).toEqual({
+    expect(methods(calls)).toEqual(["readInstallLinks", "findBuild", "writeFile", "deployWeb", "publishUpdate"]);
+    expect(calls[2]!.input).toEqual({
       path: "dist/web/Production/install-links.json",
       content: { android: { buildId: "old-build", url: "https://expo.dev/accounts/jive-sh/projects/my-app/builds/old-build", runtimeVersion: "1.0.0", artifactUrl: "https://expo.dev/artifacts/eas/old-build.apk" } },
     });
@@ -207,21 +231,113 @@ describe("deploy", () => {
   });
 });
 
+describe("deploy of a new Android build", () => {
+  const publishedBuild = (input: { readonly buildId: string; readonly artifactUrl?: string }): Option.Option<PublishedInstallLinks> => Option.some({
+    android: Option.some({
+      buildId: input.buildId,
+      runtimeVersion: Option.some("0.9.0"),
+      artifactUrl: input.artifactUrl === undefined ? Option.none() : Option.some(input.artifactUrl),
+    }),
+    ios: Option.none(),
+  });
+  const installedToday = publishedBuild({ buildId: "installed-build", artifactUrl: "https://expo.dev/artifacts/eas/installed-build.apk" });
+
+  test("proves the new build upgrades the one install-links.json names, read from the live site, before naming it", function* () {
+    const calls = yield* deployWith({ environment: "Production", context: commit, servedUrl: "https://my-app.expo.app", published: installedToday });
+    expect(methods(calls)).toEqual(["readInstallLinks", "findBuild", "startBuild", "waitForBuild", "proveAndroidUpgrade", "writeFile", "deployWeb", "publishUpdate"]);
+    expect(calls[0]!.input).toEqual({ siteUrl: "https://my-app.expo.app/" });
+    expect(calls[4]!.input).toEqual({
+      packageName: "sh.jive.myapp",
+      installed: { buildId: "installed-build", artifactUrl: "https://expo.dev/artifacts/eas/installed-build.apk" },
+      upgrade: { buildId: "new-build", artifactUrl: "https://expo.dev/artifacts/eas/new-build.apk", runtimeVersion: "1.0.0" },
+    });
+  });
+
+  test("with a custom domain, reads the links from the expo.app URL, which answers whatever the domain's DNS says", function* () {
+    const calls = yield* deployWith({ environment: "Production", context: commit, servedUrl: "https://my-app.expo.app", published: installedToday, packageJson: packageJson({ domain: "app.example.com" }) });
+    expect(calls[0]!.input).toEqual({ siteUrl: "https://my-app.expo.app/" });
+  });
+
+  test("an aliased environment reads the links its own alias serves", function* () {
+    const calls = yield* deployWith({ environment: "Staging", context: commit, servedUrl: "https://my-app--staging.expo.app", published: installedToday });
+    expect(calls[0]!.input).toEqual({ siteUrl: "https://my-app--staging.expo.app/" });
+  });
+
+  test("a refused upgrade fails the deploy before install-links.json, the website or the update change", function* () {
+    const seen: Array<Call> = [];
+    const result = yield* Effect.result(deployWith({
+      environment: "Production",
+      context: commit,
+      servedUrl: "https://my-app.expo.app",
+      published: installedToday,
+      upgradeRefusal: "INSTALL_FAILED_UPDATE_INCOMPATIBLE",
+      seen,
+    }));
+    expect(result._tag === "Failure" ? result.failure : "").toBe("INSTALL_FAILED_UPDATE_INCOMPATIBLE");
+    expect(methods(seen)).toEqual(["readInstallLinks", "findBuild", "startBuild", "waitForBuild", "proveAndroidUpgrade"]);
+  });
+
+  test("a deploy that names the build already named ships an update only, with no emulator", function* () {
+    const calls = yield* deployWith({
+      environment: "Production",
+      context: commit,
+      servedUrl: "https://my-app.expo.app",
+      published: publishedBuild({ buildId: "old-build", artifactUrl: "https://expo.dev/artifacts/eas/old-build.apk" }),
+      existingBuild: Option.some({ id: "old-build", status: "FINISHED", artifactUrl: Option.some("https://expo.dev/artifacts/eas/old-build.apk") }),
+    });
+    expect(methods(calls)).toEqual(["readInstallLinks", "findBuild", "writeFile", "deployWeb", "publishUpdate"]);
+  });
+
+  test("the first build, with no install-links.json served yet, has nothing to upgrade", function* () {
+    const calls = yield* deployWith({ environment: "Production", context: commit, servedUrl: "https://my-app.expo.app", published: Option.none() });
+    expect(methods(calls)).not.toContain("proveAndroidUpgrade");
+  });
+
+  test("links written before 0.9.0, which name no APK, get that build's APK from EAS and are proven against it", function* () {
+    const calls = yield* deployWith({ environment: "Production", context: commit, servedUrl: "https://my-app.expo.app", published: publishedBuild({ buildId: "installed-build" }) });
+    expect(methods(calls)).toEqual(["readInstallLinks", "findBuild", "startBuild", "waitForBuild", "waitForBuild", "proveAndroidUpgrade", "writeFile", "deployWeb", "publishUpdate"]);
+    expect(calls[4]!.input).toEqual({ buildId: "installed-build" });
+    expect((calls[5]!.input as { installed: unknown }).installed).toEqual({ buildId: "installed-build", artifactUrl: "https://expo.dev/artifacts/eas/installed-build.apk" });
+  });
+
+  test("links naming a build whose APK EAS can't give fail the deploy before anything is published", function* () {
+    const seen: Array<Call> = [];
+    const result = yield* Effect.result(deployWith({
+      environment: "Production",
+      context: commit,
+      servedUrl: "https://my-app.expo.app",
+      published: publishedBuild({ buildId: "installed-build" }),
+      buildsEasCannotGive: ["installed-build"],
+      seen,
+    }));
+    expect(result._tag === "Failure" ? result.failure : "").toContain("install-links.json names build installed-build, whose APK EAS can't give");
+    expect(methods(seen)).toEqual(["readInstallLinks", "findBuild", "startBuild", "waitForBuild", "waitForBuild"]);
+  });
+
+  test("store builds and iOS-only apps read no install links", function* () {
+    const store = yield* deployWith({ environment: "Production", context: commit, servedUrl: "https://my-app.expo.app", packageJson: packageJson({ domain: null, distribution: "store" }), published: installedToday });
+    expect(methods(store)).not.toContain("readInstallLinks");
+    const ios = yield* deployWith({ environment: "Production", context: commit, servedUrl: "https://my-app.expo.app", packageJson: packageJson({ domain: null }, ["ios"]), published: installedToday });
+    expect(methods(ios)).not.toContain("readInstallLinks");
+    expect(methods(ios)).not.toContain("proveAndroidUpgrade");
+  });
+});
+
 describe("deploy with a custom domain", () => {
   const withDomain = (platforms: ReadonlyArray<NativePlatform> = ["android"]) => packageJson({ domain: "app.example.com" }, platforms);
 
   test("production writes assetlinks.json from the keystore the build created, deploys, registers the domain, then updates", function* () {
     const calls = yield* deployWith({ environment: "Production", context: commit, servedUrl: "https://my-app.expo.app", packageJson: withDomain() });
-    expect(methods(calls)).toEqual(["findBuild", "startBuild", "waitForBuild", "writeFile", "androidFingerprints", "writeFile", "deployWeb", "ensureCustomDomain", "publishUpdate"]);
-    expect(calls[4]!.input).toEqual({ projectId: "00000000-0000-0000-0000-000000000000", packageName: "sh.jive.myapp" });
-    expect(calls[5]!.input).toEqual({
+    expect(methods(calls)).toEqual(["readInstallLinks", "findBuild", "startBuild", "waitForBuild", "writeFile", "androidFingerprints", "writeFile", "deployWeb", "ensureCustomDomain", "publishUpdate"]);
+    expect(calls[5]!.input).toEqual({ projectId: "00000000-0000-0000-0000-000000000000", packageName: "sh.jive.myapp" });
+    expect(calls[6]!.input).toEqual({
       path: "dist/web/Production/.well-known/assetlinks.json",
       content: [{
         relation: ["delegate_permission/common.handle_all_urls", "delegate_permission/common.get_login_creds"],
         target: { namespace: "android_app", package_name: "sh.jive.myapp", sha256_cert_fingerprints: [FINGERPRINT] },
       }],
     });
-    expect(calls[7]!.input).toEqual({ projectId: "00000000-0000-0000-0000-000000000000", hostname: "app.example.com" });
+    expect(calls[8]!.input).toEqual({ projectId: "00000000-0000-0000-0000-000000000000", hostname: "app.example.com" });
   });
 
   test("an iOS app gets apple-app-site-association naming its team and bundle identifier", function* () {
@@ -235,7 +351,7 @@ describe("deploy with a custom domain", () => {
 
   test("an aliased environment and a preview get the association files but leave the domain alone", function* () {
     const staging = yield* deployWith({ environment: "Staging", context: commit, servedUrl: "https://my-app--staging.expo.app", packageJson: withDomain() });
-    expect(methods(staging)).toEqual(["findBuild", "startBuild", "waitForBuild", "writeFile", "androidFingerprints", "writeFile", "deployWeb", "publishUpdate"]);
+    expect(methods(staging)).toEqual(["readInstallLinks", "findBuild", "startBuild", "waitForBuild", "writeFile", "androidFingerprints", "writeFile", "deployWeb", "publishUpdate"]);
     const preview = yield* deployWith({ environment: "Preview", context: pullRequest, servedUrl: "https://my-app--pr-42-1a2b3c4d.expo.app", packageJson: withDomain() });
     expect(methods(preview)).toEqual(["androidFingerprints", "writeFile", "deployWeb"]);
   });

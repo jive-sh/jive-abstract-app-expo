@@ -288,8 +288,9 @@ of letters, digits and underscores, each starting with a letter), or the check f
 
 The check needs an x86_64 runner with the Android SDK's command-line tools in `ANDROID_HOME`, Java for `sdkmanager`
 and `avdmanager`, passwordless `sudo` and KVM, which GitHub's `ubuntu-latest` runners have. It sets the AVD folder
-itself, so it doesn't depend on `HOME`, `XDG_CONFIG_HOME` or any other Android variable the runner sets. How long it adds is not measured yet. The deploy logs the time of each
-download, the emulator's install and boot, and the whole check, and the first live run's figures will be recorded here.
+itself, so it doesn't depend on `HOME`, `XDG_CONFIG_HOME` or any other Android variable the runner sets. Its first live run, on GitHub's ubuntu-26.04
+runner, added 147 s: 4 s downloading the two APKs, 45 s installing the emulator and 40 s booting it (below). The deploy
+logs the time of each download, the emulator's install and boot, and the whole check.
 
 ## Limitations and open questions
 
@@ -352,6 +353,12 @@ real upgrade from one runtime's APK to the next. What has been run so far:
   cmdline-tools 20.0, Java 25 and emulator 37.3.10: with @jive-sh/app's runtime 0.8.0 APK as both builds, every step
   from `sdkmanager` to the marker passed in 287 s, 159 s of it the emulator's boot. The same environment with 0.10.1's
   commands reproduced the runner's "Unknown AVD name" failure.
+- 0.10.2 on GitHub's ubuntu-26.04 runner (@jive-sh/app 0.62.2's deploy, 2026-12-10), the first live run to pass: it
+  proved build b253652f-c1f1-4a1e-9a28-9c11228ad819 (runtime 0.9.0) upgrades build
+  0b2b654f-ac09-4e63-a1a5-a50f03cf71d8 (runtime 0.8.0), which `install-links.json` named. Android accepted the
+  install, the app kept its data and first-install time, and both builds were running without a crash after launch. The
+  check took 147 s: the APK downloads 3 s and 1 s, the emulator's install 45 s and its boot 40 s. The deploy then named
+  b253652f in `install-links.json`.
 
 Also untested live: the custom domain mutations' real responses
 and their refusal on a free plan, whether a Developer-role token may register a domain and read credentials,

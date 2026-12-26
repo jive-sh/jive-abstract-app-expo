@@ -75,7 +75,7 @@ building or passing its own audit fails this package's audit.
     "dev": "jive-app-expo dev"
   },
   "dependencies": { "expo": "~58.0.19" },
-  "devDependencies": { "@types/bun": "^1.5.0", "eas-cli": "^25.3.0", "jive-abstract-app-expo": "^0.11.0", "typescript": "~6.0.3" },
+  "devDependencies": { "@types/bun": "^1.5.0", "eas-cli": "^25.3.0", "jive-abstract-app-expo": "^0.12.0", "typescript": "~6.0.3" },
   "jive": {
     "cicd": {
       "deploy": { "verb": "Deploy to", "branches": { "main": ["Staging", "Production"] }, "previews": true, "sequentially": true },

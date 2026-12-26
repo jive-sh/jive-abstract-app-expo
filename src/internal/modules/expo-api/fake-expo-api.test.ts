@@ -15,9 +15,13 @@ export interface Operation {
  * `data`, so an answer can hold null where Expo's does. This file holds no test; the build leaves only `.test.ts` files
  * out of the package.
  */
-export const fakeExpoApi = (answer: (operation: Operation) => Effect.Effect<string, ExpoApiError>) => ExpoApiImpl.mockLayer({
-  *graphql<S extends Schema.Top & { readonly DecodingServices: never }>({ data, ...operation }: Operation & { readonly data: S }): EffectGen<S["Type"], ExpoApiError> {
-    const text = yield* answer(operation);
-    return yield* Effect.orDie(Schema.decodeUnknownEffect(data)(JSON.parse(text)));
-  },
-});
+export const fakeExpoApi = (answer: (operation: Operation) => Effect.Effect<string, ExpoApiError>) =>
+  ExpoApiImpl.mockLayer({
+    *graphql<S extends Schema.Top & { readonly DecodingServices: never }>({
+      data,
+      ...operation
+    }: Operation & { readonly data: S }): EffectGen<S["Type"], ExpoApiError> {
+      const text = yield* answer(operation);
+      return yield* Effect.orDie(Schema.decodeUnknownEffect(data)(JSON.parse(text)));
+    },
+  });

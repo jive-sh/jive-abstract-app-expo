@@ -32,11 +32,21 @@ export class SigningCredentialsImpl extends implementing(appExpoModules.SigningC
         operationName: "JiveAppExpoAndroidSigning",
         document: ANDROID,
         variables: { appId: projectId, packageName },
-        data: Schema.Struct({ app: Schema.Struct({ byId: Schema.Struct({ androidAppCredentials: Schema.Array(Schema.Struct({
-          androidAppBuildCredentialsList: Schema.Array(Schema.Struct({
-            androidKeystore: Schema.OptionFromNullOr(Schema.Struct({ sha256CertificateFingerprint: Schema.OptionFromNullOr(Schema.String) })),
-          })),
-        })) }) }) }),
+        data: Schema.Struct({
+          app: Schema.Struct({
+            byId: Schema.Struct({
+              androidAppCredentials: Schema.Array(
+                Schema.Struct({
+                  androidAppBuildCredentialsList: Schema.Array(
+                    Schema.Struct({
+                      androidKeystore: Schema.OptionFromNullOr(Schema.Struct({ sha256CertificateFingerprint: Schema.OptionFromNullOr(Schema.String) })),
+                    }),
+                  ),
+                }),
+              ),
+            }),
+          }),
+        }),
       }),
       Effect.mapError((reason) => `Cannot read the Android signing credentials of ${packageName}: ${reason}`),
     );
@@ -44,10 +54,12 @@ export class SigningCredentialsImpl extends implementing(appExpoModules.SigningC
       .flatMap(({ androidAppBuildCredentialsList }) => androidAppBuildCredentialsList)
       .flatMap(({ androidKeystore }) => Option.toArray(androidKeystore))
       .map(({ sha256CertificateFingerprint }) => sha256CertificateFingerprint);
-    const sha256Fingerprints = yield* Effect.forEach(Arr.getSomes(reported), (raw) => pipe(
-      Effect.fromOption(formatSha256Fingerprint(raw)),
-      Effect.mapError(() => `EAS reported "${raw}" as a keystore's SHA-256 fingerprint for ${packageName}, which is not 32 bytes of hex`),
-    ));
+    const sha256Fingerprints = yield* Effect.forEach(Arr.getSomes(reported), (raw) =>
+      pipe(
+        Effect.fromOption(formatSha256Fingerprint(raw)),
+        Effect.mapError(() => `EAS reported "${raw}" as a keystore's SHA-256 fingerprint for ${packageName}, which is not 32 bytes of hex`),
+      ),
+    );
     return { sha256Fingerprints: Arr.dedupe(sha256Fingerprints), someWithoutFingerprint: reported.some(Option.isNone) };
   }
 
@@ -57,10 +69,18 @@ export class SigningCredentialsImpl extends implementing(appExpoModules.SigningC
         operationName: "JiveAppExpoIosSigning",
         document: IOS,
         variables: { appId: projectId },
-        data: Schema.Struct({ app: Schema.Struct({ byId: Schema.Struct({ iosAppCredentials: Schema.Array(Schema.Struct({
-          appleTeam: AppleTeamJson,
-          appleAppIdentifier: Schema.Struct({ bundleIdentifier: Schema.String, appleTeam: AppleTeamJson }),
-        })) }) }) }),
+        data: Schema.Struct({
+          app: Schema.Struct({
+            byId: Schema.Struct({
+              iosAppCredentials: Schema.Array(
+                Schema.Struct({
+                  appleTeam: AppleTeamJson,
+                  appleAppIdentifier: Schema.Struct({ bundleIdentifier: Schema.String, appleTeam: AppleTeamJson }),
+                }),
+              ),
+            }),
+          }),
+        }),
       }),
       Effect.mapError((reason) => `Cannot read the iOS signing credentials of ${bundleIdentifier}: ${reason}`),
     );
@@ -68,10 +88,14 @@ export class SigningCredentialsImpl extends implementing(appExpoModules.SigningC
       Arr.findFirst(data.app.byId.iosAppCredentials, ({ appleAppIdentifier }) => appleAppIdentifier.bundleIdentifier === bundleIdentifier),
       Option.match({
         onNone: () => AppleTeam.NoCredentials(),
-        onSome: ({ appleTeam, appleAppIdentifier }) => Option.match(Option.orElse(appleTeam, () => appleAppIdentifier.appleTeam), {
-          onNone: () => AppleTeam.NoTeam(),
-          onSome: ({ appleTeamIdentifier }) => AppleTeam.Team({ id: appleTeamIdentifier }),
-        }),
+        onSome: ({ appleTeam, appleAppIdentifier }) =>
+          Option.match(
+            Option.orElse(appleTeam, () => appleAppIdentifier.appleTeam),
+            {
+              onNone: () => AppleTeam.NoTeam(),
+              onSome: ({ appleTeamIdentifier }) => AppleTeam.Team({ id: appleTeamIdentifier }),
+            },
+          ),
       }),
     );
   }
@@ -84,7 +108,9 @@ export class SigningCredentialsImpl extends implementing(appExpoModules.SigningC
   }): Effect.Effect<S["Type"], string> {
     const api = this.dependencies.ExpoApi;
     return pipe(
-      Effect.gen(function* () { return yield* api.graphql(input); }),
+      Effect.gen(function* () {
+        return yield* api.graphql(input);
+      }),
       Effect.mapError((e) => e.description),
     );
   }

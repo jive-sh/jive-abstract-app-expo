@@ -44,7 +44,10 @@ const MAX_LABEL_LENGTH = 63;
 const SHORT_SHA_LENGTH = 8;
 
 function toDnsLabelWords(text: string): string {
-  return text.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+  return text
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
 }
 
 /** `<source>-<sha8>`, with `source` cut so `<subdomain>--<id>` fits in one DNS label. */
@@ -82,19 +85,19 @@ export function planWebDeployment(input: {
 
   if (environment === PREVIEW_ENVIRONMENT) {
     if (Option.isNone(config.preview)) return Option.none();
-    const previewId = id(context.event.type === "PULL_REQUEST"
-      ? `pr-${toDnsLabelWords(context.event.id)}`
-      : `branch-${toDnsLabelWords(context.sourceBranch)}`);
+    const previewId = id(context.event.type === "PULL_REQUEST" ? `pr-${toDnsLabelWords(context.event.id)}` : `branch-${toDnsLabelWords(context.sourceBranch)}`);
     return Option.some({ id: previewId, promotion: Promotion.None(), url: deploymentUrl(subdomain, previewId) });
   }
 
-  return Option.map(Record.get(config.environments, environment), ({ web }) => web === "production"
-    ? {
-      id: id("production"),
-      promotion: Promotion.Production(),
-      url: Option.isSome(domain) ? `https://${domain.value}/` : productionExpoAppUrl(subdomain),
-    }
-    : { id: id(`alias-${web.alias}`), promotion: Promotion.Alias({ alias: web.alias }), url: expoAppUrl(`${subdomain}--${web.alias}`) });
+  return Option.map(Record.get(config.environments, environment), ({ web }) =>
+    web === "production"
+      ? {
+          id: id("production"),
+          promotion: Promotion.Production(),
+          url: Option.isSome(domain) ? `https://${domain.value}/` : productionExpoAppUrl(subdomain),
+        }
+      : { id: id(`alias-${web.alias}`), promotion: Promotion.Alias({ alias: web.alias }), url: expoAppUrl(`${subdomain}--${web.alias}`) },
+  );
 }
 
 export interface EnvironmentSettings {
@@ -112,5 +115,8 @@ export function deployableEnvironments(config: AppExpoConfig): ReadonlyArray<{ r
 
 /** The variables and EAS environment one environment builds with, or None for one this package lacks. */
 export function environmentSettings(config: AppExpoConfig, environment: string): Option.Option<EnvironmentSettings> {
-  return Option.map(Arr.findFirst(deployableEnvironments(config), ({ name }) => name === environment), ({ settings }) => settings);
+  return Option.map(
+    Arr.findFirst(deployableEnvironments(config), ({ name }) => name === environment),
+    ({ settings }) => settings,
+  );
 }

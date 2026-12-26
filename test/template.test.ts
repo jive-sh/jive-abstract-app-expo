@@ -23,7 +23,9 @@ const APP_NAME = "jive-abstract-app-expo-template";
 const HOOK_ENTRYPOINT = join(PACKAGE_DIR, "src", "entrypoints", "jive-app-expo.ts");
 /** Outside this repository, whose .gitignore would hide an app in it from the linter. */
 const APP_DIR = realpathSync(mkdtempSync(join(tmpdir(), "jive-app-expo-template-")));
-afterAll(() => { rmSync(APP_DIR, { recursive: true, force: true }); });
+afterAll(() => {
+  rmSync(APP_DIR, { recursive: true, force: true });
+});
 
 /** Every file under `directory` but node_modules, as the template step reads the sample. */
 function readSample(directory: string): ReadonlyArray<TemplateFile> {
@@ -35,7 +37,12 @@ function readSample(directory: string): ReadonlyArray<TemplateFile> {
 }
 
 function run(...command: ReadonlyArray<string>) {
-  const result = Bun.spawnSync([...command], { cwd: APP_DIR, env: { ...Record.remove(currentEnvironment(), "EXPO_TOKEN"), CI: "1" }, stdout: "pipe", stderr: "pipe" });
+  const result = Bun.spawnSync([...command], {
+    cwd: APP_DIR,
+    env: { ...Record.remove(currentEnvironment(), "EXPO_TOKEN"), CI: "1" },
+    stdout: "pipe",
+    stderr: "pipe",
+  });
   return { exitCode: result.exitCode, output: `${result.stdout.toString()}${result.stderr.toString()}` };
 }
 
@@ -67,7 +74,10 @@ async function createApp() {
   });
 
   const appJson = join(APP_DIR, "app.json");
-  const easProject = Record.filter(readJson(AppConfig, join(import.meta.dir, "fixture", "app.json")).expo, (_, field) => field === "owner" || field === "extra");
+  const easProject = Record.filter(
+    readJson(AppConfig, join(import.meta.dir, "fixture", "app.json")).expo,
+    (_, field) => field === "owner" || field === "extra",
+  );
   rewriteJson(appJson, { expo: { ...readJson(AppConfig, appJson).expo, ...easProject } });
 }
 
@@ -90,18 +100,23 @@ describe("an app made from src/template", () => {
     const build = run("bun", "run", "jive:cicd:build");
     expect(build.exitCode, build.output).toBe(0);
     const bundleDir = join(APP_DIR, "dist", "web", "Production", "_expo", "static", "js", "web");
-    const bundle = readdirSync(bundleDir).map((file) => readFileSync(join(bundleDir, file), "utf8")).join("\n");
+    const bundle = readdirSync(bundleDir)
+      .map((file) => readFileSync(join(bundleDir, file), "utf8"))
+      .join("\n");
     expect(bundle).toContain("An Expo app built with Tamagui and deployed by Jive.");
     expect(bundle).toContain("TamaguiProvider");
 
     // The one way to read a variable that Expo puts into the app, which the settings a library has would refuse.
-    writeFileSync(join(APP_DIR, "src", "server.ts"), [
-      'import * as Option from "effect/Option";',
-      'import * as Predicate from "effect/Predicate";',
-      "",
-      "export const maybeServer = Option.liftPredicate(Predicate.isString)(process.env.EXPO_PUBLIC_SERVER_URL);",
-      "",
-    ].join("\n"));
+    writeFileSync(
+      join(APP_DIR, "src", "server.ts"),
+      [
+        'import * as Option from "effect/Option";',
+        'import * as Predicate from "effect/Predicate";',
+        "",
+        "export const maybeServer = Option.liftPredicate(Predicate.isString)(process.env.EXPO_PUBLIC_SERVER_URL);",
+        "",
+      ].join("\n"),
+    );
     const audit = run("bun", "run", "jive:cicd:audit");
     expect(audit.exitCode, audit.output).toBe(0);
     expect(audit.output).toContain("--noEmit -p tsconfig.json");
@@ -111,24 +126,32 @@ describe("an app made from src/template", () => {
 
   test("fails its audit on a null, an Option without maybe, a value that can be null and an unformatted file", () => {
     const added = join(APP_DIR, "src", "Greeting.tsx");
-    writeFileSync(added, [
-      'import * as Option from "effect/Option";',
-      'import { useColorScheme } from "react-native";',
-      'import { Paragraph } from "tamagui";',
-      "",
-      "export const nobody = null;",
-      'export const name = Option.some("Ann");',
-      "",
-      "export function Greeting() {",
-      "  const scheme = useColorScheme();",
-      "    return <Paragraph>{scheme}</Paragraph>;",
-      "}",
-      "",
-    ].join("\n"));
+    writeFileSync(
+      added,
+      [
+        'import * as Option from "effect/Option";',
+        'import { useColorScheme } from "react-native";',
+        'import { Paragraph } from "tamagui";',
+        "",
+        "export const nobody = null;",
+        'export const name = Option.some("Ann");',
+        "",
+        "export function Greeting() {",
+        "  const scheme = useColorScheme();",
+        "    return <Paragraph>{scheme}</Paragraph>;",
+        "}",
+        "",
+      ].join("\n"),
+    );
     const audit = run("bun", "run", "jive:cicd:audit");
     rmSync(added);
     expect(audit.exitCode, audit.output).toBe(1);
-    for (const problem of [/null is banned.*\n +at src\/Greeting\.tsx:5:23/, /maybe-prefix\n +at src\/Greeting\.tsx:6:14/, /no-inferred-nullish\n +at src\/Greeting\.tsx:9:18/, /^src\/Greeting\.tsx$/m]) {
+    for (const problem of [
+      /null is banned.*\n +at src\/Greeting\.tsx:5:23/,
+      /maybe-prefix\n +at src\/Greeting\.tsx:6:14/,
+      /no-inferred-nullish\n +at src\/Greeting\.tsx:9:18/,
+      /^src\/Greeting\.tsx$/m,
+    ]) {
       expect(audit.output).toMatch(problem);
     }
   });

@@ -12,13 +12,19 @@ export const EXPO_GRAPHQL_URL = "https://api.expo.dev/graphql";
 /** A GraphQL response: `data`, `errors`, or both when part of an operation failed. */
 const Envelope = Schema.Struct({
   data: Schema.OptionFromOptionalNullOr(Schema.Unknown),
-  errors: Schema.OptionFromOptionalNullOr(Schema.Array(Schema.Struct({
-    message: Schema.String,
-    extensions: Schema.OptionFromOptionalNullOr(Schema.Struct({
-      errorCode: Schema.OptionFromOptionalNullOr(Schema.String),
-      errorType: Schema.OptionFromOptionalNullOr(Schema.String),
-    })),
-  }))),
+  errors: Schema.OptionFromOptionalNullOr(
+    Schema.Array(
+      Schema.Struct({
+        message: Schema.String,
+        extensions: Schema.OptionFromOptionalNullOr(
+          Schema.Struct({
+            errorCode: Schema.OptionFromOptionalNullOr(Schema.String),
+            errorType: Schema.OptionFromOptionalNullOr(Schema.String),
+          }),
+        ),
+      }),
+    ),
+  ),
 });
 
 export class ExpoApiImpl extends implementing(appExpoModules.ExpoApi).uses(HttpClient.HttpClient) implements IExpoApi {
@@ -45,7 +51,9 @@ export class ExpoApiImpl extends implementing(appExpoModules.ExpoApi).uses(HttpC
     const envelope = yield* pipe(
       response.json,
       Effect.mapError(() => failed(`HTTP ${response.status} with a body that is not JSON`)),
-      Effect.flatMap(decodeValue({ schema: Envelope, wrongShape: (problem) => failed(`HTTP ${response.status} with a body that is not a GraphQL response:\n${problem}`) })),
+      Effect.flatMap(
+        decodeValue({ schema: Envelope, wrongShape: (problem) => failed(`HTTP ${response.status} with a body that is not a GraphQL response:\n${problem}`) }),
+      ),
     );
     if (Option.isSome(envelope.errors) && envelope.errors.value.length > 0) {
       return yield* new ExpoApiRejected({

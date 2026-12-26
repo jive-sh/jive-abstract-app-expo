@@ -8,7 +8,10 @@ const ACTIVE = "ACTIVE";
  * record the domain needs with whether EAS found it. Creating the records is the domain owner's step, so a
  * missing one is reported, never a failure; `ready` is true once EAS serves the domain over HTTPS.
  */
-export function describeCustomDomain(input: { readonly change: CustomDomainChange; readonly domain: CustomDomain }): { readonly text: string; readonly ready: boolean } {
+export function describeCustomDomain(input: { readonly change: CustomDomainChange; readonly domain: CustomDomain }): {
+  readonly text: string;
+  readonly ready: boolean;
+} {
   const { change, domain } = input;
   const what = CustomDomainChange.$match(change, {
     Registered: () => "registered on the EAS project by this deploy",
@@ -28,7 +31,9 @@ export function describeCustomDomain(input: { readonly change: CustomDomainChang
     `Custom domain ${domain.hostname}: ${what}.`,
     `  Status: ${status}.`,
     `  DNS records it needs at its DNS provider (${missing.length === 0 ? "all found" : `${missing.length} of ${domain.records.length} not found yet; this deploy does not create them`}):`,
-    ...domain.records.map((record) => `    [${record.isConfigured ? "found  " : "missing"}] ${record.type.padEnd(5)} ${record.name} -> ${record.content}  (${record.purpose})`),
+    ...domain.records.map(
+      (record) => `    [${record.isConfigured ? "found  " : "missing"}] ${record.type.padEnd(5)} ${record.name} -> ${record.content}  (${record.purpose})`,
+    ),
     ...errors.map((error) => `  EAS reports: ${error}`),
     ready
       ? `  https://${domain.hostname}/ serves production.`

@@ -8,8 +8,11 @@ import { EXAMPLE_CONFIG } from "../public/example-app.test";
 import type { AppExpoConfig, NativePlatform } from "../public/manifest";
 import { GENERATED_APP_CONFIG_MARKER, nativeLinkingConfig, renderAppConfig } from "./app-config";
 
-const onDomain = (...platforms: ReadonlyArray<NativePlatform>): AppExpoConfig =>
-  ({ ...EXAMPLE_CONFIG, domain: Option.some("app.example.com"), native: { platforms, distribution: "internal" } });
+const onDomain = (...platforms: ReadonlyArray<NativePlatform>): AppExpoConfig => ({
+  ...EXAMPLE_CONFIG,
+  domain: Option.some("app.example.com"),
+  native: { platforms, distribution: "internal" },
+});
 
 const APP_LINK = {
   action: "VIEW",
@@ -19,7 +22,9 @@ const APP_LINK = {
 };
 
 const scratch = mkdtempSync(join(tmpdir(), "jive-abstract-app-expo-app-config-"));
-afterAll(() => { rmSync(scratch, { recursive: true, force: true }); });
+afterAll(() => {
+  rmSync(scratch, { recursive: true, force: true });
+});
 
 const EvaluatedConfig = Schema.declare((value): value is (input: { readonly config: Record<string, unknown> }) => unknown => typeof value === "function");
 
@@ -32,10 +37,12 @@ function evaluate(source: string, appJson: Record<string, unknown>): unknown {
 
 describe("nativeLinkingConfig", () => {
   test("adds the associated domain and the App Link intent filter for each built platform", () => {
-    expect(nativeLinkingConfig(onDomain("ios", "android"))).toEqual(Option.some({
-      ios: { associatedDomains: ["applinks:app.example.com"] },
-      android: { intentFilters: [APP_LINK] },
-    }));
+    expect(nativeLinkingConfig(onDomain("ios", "android"))).toEqual(
+      Option.some({
+        ios: { associatedDomains: ["applinks:app.example.com"] },
+        android: { intentFilters: [APP_LINK] },
+      }),
+    );
     expect(Object.keys(Option.getOrThrow(nativeLinkingConfig(onDomain("android"))))).toEqual(["android"]);
   });
 

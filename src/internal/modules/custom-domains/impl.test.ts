@@ -69,17 +69,21 @@ function ensureWith(input: { readonly maybeRegistered: Option.Option<Registered>
   const api = fakeExpoApi(({ operationName, variables }) => {
     operations.push({ name: operationName.replace("JiveAppExpo", ""), variables });
     if (operationName === "JiveAppExpoRegisterCustomDomain" && input.refusesRegistration) {
-      return Effect.fail(new ExpoApiRejected({
-        operationName,
-        errors: [{ message: "Custom domains are not available on the free plan", errorCode: Option.none(), errorType: Option.some("USER") }],
-      }));
+      return Effect.fail(
+        new ExpoApiRejected({
+          operationName,
+          errors: [{ message: "Custom domains are not available on the free plan", errorCode: Option.none(), errorType: Option.some("USER") }],
+        }),
+      );
     }
     return Effect.sync(() => answerTo(operationName));
   });
   return pipe(
-    Effect.result(effunct(function* (): EffectGen<{ readonly change: CustomDomainChange; readonly domain: CustomDomain }, string, AppExpoModules.CustomDomains> {
-      return yield* (yield* appExpoModules.CustomDomains).ensure({ projectId: PROJECT_ID, hostname: HOSTNAME });
-    })()),
+    Effect.result(
+      effunct(function* (): EffectGen<{ readonly change: CustomDomainChange; readonly domain: CustomDomain }, string, AppExpoModules.CustomDomains> {
+        return yield* (yield* appExpoModules.CustomDomains).ensure({ projectId: PROJECT_ID, hostname: HOSTNAME });
+      })(),
+    ),
     Effect.map((result) => ({ result, operations })),
     Effect.provide(pipe(CustomDomainsImpl.Layer, Layer.provide(api))),
   );
@@ -103,7 +107,10 @@ describe("ensure", () => {
   });
 
   test("replaces another hostname, since EAS holds one custom domain per project", function* () {
-    const { result, operations } = yield* ensureWith({ maybeRegistered: Option.some({ id: "domain-1", hostname: "old.example.com" }), refusesRegistration: false });
+    const { result, operations } = yield* ensureWith({
+      maybeRegistered: Option.some({ id: "domain-1", hostname: "old.example.com" }),
+      refusesRegistration: false,
+    });
     expect(operations).toEqual([FIND, { name: "DeleteCustomDomain", variables: { customDomainId: "domain-1" } }, REGISTER]);
     expect(result).toEqual(Result.succeed({ change: CustomDomainChange.Replaced({ previousHostname: "old.example.com" }), domain: customDomain(NEW_DOMAIN) }));
   });

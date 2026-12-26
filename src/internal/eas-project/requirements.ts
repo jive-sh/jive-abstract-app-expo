@@ -2,7 +2,8 @@ import { Option } from "effect";
 import type { AppConfig } from "../modules/expo/interface";
 import type { AppExpoConfig } from "../public/manifest";
 
-const LINK_HINT = "Link the app to an EAS project once with `eas init --account <account>`, which writes both (https://docs.expo.dev/accounts/programmatic-access/#access-tokens-usage)";
+const LINK_HINT =
+  "Link the app to an EAS project once with `eas init --account <account>`, which writes both (https://docs.expo.dev/accounts/programmatic-access/#access-tokens-usage)";
 
 /**
  * Checks the app's Expo config against what deploying needs, so a pull request build fails on a missing
@@ -17,7 +18,9 @@ export function appConfigErrors(appConfig: AppConfig, config: AppExpoConfig): Re
   if (platforms.length === 0) return errors;
 
   if (Option.isNone(appConfig.runtimeVersion)) {
-    errors.push('expo.runtimeVersion is not set; set it to {"policy": "appVersion"} so updates reach only builds they are compatible with (https://docs.expo.dev/eas-update/runtime-versions/)');
+    errors.push(
+      'expo.runtimeVersion is not set; set it to {"policy": "appVersion"} so updates reach only builds they are compatible with (https://docs.expo.dev/eas-update/runtime-versions/)',
+    );
   }
   if (Option.isSome(appConfig.projectId)) {
     const expected = `https://u.expo.dev/${appConfig.projectId.value}`;
@@ -26,10 +29,10 @@ export function appConfigErrors(appConfig: AppConfig, config: AppExpoConfig): Re
     }
   }
   if (platforms.includes("android") && Option.isNone(appConfig.androidPackage)) {
-    errors.push('expo.android.package is not set; EAS Build cannot ask for it in a pipeline');
+    errors.push("expo.android.package is not set; EAS Build cannot ask for it in a pipeline");
   }
   if (platforms.includes("ios") && Option.isNone(appConfig.iosBundleIdentifier)) {
-    errors.push('expo.ios.bundleIdentifier is not set; EAS Build cannot ask for it in a pipeline');
+    errors.push("expo.ios.bundleIdentifier is not set; EAS Build cannot ask for it in a pipeline");
   }
   return errors;
 }

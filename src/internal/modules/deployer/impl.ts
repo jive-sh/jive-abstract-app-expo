@@ -5,12 +5,7 @@ import { dirname, join } from "node:path";
 import { webExportDir } from "../../common/web-export";
 import { describeCustomDomain } from "../../hosting/custom-domain-report";
 import { environmentSettings, planWebDeployment, productionExpoAppUrl } from "../../hosting/web-target";
-import {
-  APPLE_APP_SITE_ASSOCIATION_PATH,
-  ASSET_LINKS_PATH,
-  renderAppleAppSiteAssociation,
-  renderAssetLinks,
-} from "../../linking/well-known";
+import { APPLE_APP_SITE_ASSOCIATION_PATH, ASSET_LINKS_PATH, renderAppleAppSiteAssociation, renderAssetLinks } from "../../linking/well-known";
 import { nativeChannel } from "../../native/eas-json";
 import {
   INSTALL_LINKS_PATH,
@@ -27,16 +22,19 @@ import { appExpoModules } from "../index";
 import { AppleTeam } from "../signing-credentials/interface";
 import type { IDeployer } from "./interface";
 
-export class DeployerImpl extends implementing(appExpoModules.Deployer).uses(
-  appExpoModules.Package,
-  appExpoModules.Expo,
-  appExpoModules.Eas,
-  appExpoModules.CustomDomains,
-  appExpoModules.SigningCredentials,
-  appExpoModules.SiteInstallLinks,
-  appExpoModules.AndroidUpgradeCheck,
-  FileSystem.FileSystem,
-) implements IDeployer {
+export class DeployerImpl
+  extends implementing(appExpoModules.Deployer).uses(
+    appExpoModules.Package,
+    appExpoModules.Expo,
+    appExpoModules.Eas,
+    appExpoModules.CustomDomains,
+    appExpoModules.SigningCredentials,
+    appExpoModules.SiteInstallLinks,
+    appExpoModules.AndroidUpgradeCheck,
+    FileSystem.FileSystem,
+  )
+  implements IDeployer
+{
   *deploy({ environment, context }: { readonly environment: string; readonly context: PipelineContext }): EffectGen<void, string> {
     const { Package, Expo, Eas } = this.dependencies;
     const config = (yield* Package.load()).jive[ABSTRACT_KEY];
@@ -53,9 +51,7 @@ export class DeployerImpl extends implementing(appExpoModules.Deployer).uses(
     const maybeAppConfig = platforms.length > 0 || Option.isSome(config.domain) ? Option.some(yield* Expo.readAppConfig()) : Option.none<AppConfig>();
     // Where EAS serves this environment, before and after the upload. EAS reports production at its expo.app URL
     // even when a custom domain is set, and that URL answers whatever the domain's DNS says.
-    const servedAt = Option.isSome(config.domain) && plan.promotion._tag === "Production"
-      ? productionExpoAppUrl(config.web.subdomain)
-      : plan.url;
+    const servedAt = Option.isSome(config.domain) && plan.promotion._tag === "Production" ? productionExpoAppUrl(config.web.subdomain) : plan.url;
 
     // Builds start first: a project's first one generates its Android keystore, whose fingerprint the web
     // export's assetlinks.json must carry from the first release on.
@@ -66,9 +62,10 @@ export class DeployerImpl extends implementing(appExpoModules.Deployer).uses(
       if (Option.isNone(owner)) return yield* Effect.fail("expo.owner is not set; build should have stopped on this");
       const installLinks = new Map<NativePlatform, InstallLink>();
       // What phones were told to install until now, read before this deploy replaces it.
-      const maybePublished = config.native.distribution === "internal" && platforms.includes("android")
-        ? yield* this.dependencies.SiteInstallLinks.read({ siteUrl: servedAt })
-        : Option.none<PublishedInstallLinks>();
+      const maybePublished =
+        config.native.distribution === "internal" && platforms.includes("android")
+          ? yield* this.dependencies.SiteInstallLinks.read({ siteUrl: servedAt })
+          : Option.none<PublishedInstallLinks>();
       for (const platform of platforms) {
         const profile = nativeChannel(environment);
         const maybeExisting = yield* Eas.findBuild({ platform, profile, runtimeVersion: runtimeVersion.value });
@@ -128,7 +125,7 @@ export class DeployerImpl extends implementing(appExpoModules.Deployer).uses(
     if (Option.isSome(config.domain) && plan.promotion._tag === "Production" && Option.isSome(maybeAppConfig)) {
       const projectId = yield* this.projectId(maybeAppConfig.value);
       const report = describeCustomDomain(yield* this.dependencies.CustomDomains.ensure({ projectId, hostname: config.domain.value }));
-      yield* (report.ready ? Effect.log(report.text) : Effect.logWarning(report.text));
+      yield* report.ready ? Effect.log(report.text) : Effect.logWarning(report.text);
     }
 
     if (environment === PREVIEW_ENVIRONMENT) {
@@ -161,11 +158,16 @@ export class DeployerImpl extends implementing(appExpoModules.Deployer).uses(
       const team = yield* credentials.appleTeam({ projectId, bundleIdentifier });
       const withoutFile = `so this export has no ${APPLE_APP_SITE_ASSOCIATION_PATH} and universal links will not open the app`;
       yield* AppleTeam.$match(team, {
-        Team: ({ id }) => Effect.sync(() => {
-          files.push({ path: APPLE_APP_SITE_ASSOCIATION_PATH, content: renderAppleAppSiteAssociation({ appleTeamId: id, bundleIdentifier }) });
-        }),
-        NoCredentials: () => Effect.logWarning(`ios: EAS holds no credentials for ${bundleIdentifier} yet, ${withoutFile} until a deploy after its credentials are set up`),
-        NoTeam: () => Effect.logWarning(`ios: EAS holds credentials for ${bundleIdentifier} but reports no Apple team for them, ${withoutFile} until a deploy after EAS reports one`),
+        Team: ({ id }) =>
+          Effect.sync(() => {
+            files.push({ path: APPLE_APP_SITE_ASSOCIATION_PATH, content: renderAppleAppSiteAssociation({ appleTeamId: id, bundleIdentifier }) });
+          }),
+        NoCredentials: () =>
+          Effect.logWarning(`ios: EAS holds no credentials for ${bundleIdentifier} yet, ${withoutFile} until a deploy after its credentials are set up`),
+        NoTeam: () =>
+          Effect.logWarning(
+            `ios: EAS holds credentials for ${bundleIdentifier} but reports no Apple team for them, ${withoutFile} until a deploy after EAS reports one`,
+          ),
       });
     }
 
@@ -177,9 +179,13 @@ export class DeployerImpl extends implementing(appExpoModules.Deployer).uses(
       if (hasFingerprint) files.push({ path: ASSET_LINKS_PATH, content: renderAssetLinks({ packageName, sha256Fingerprints }) });
       if (someWithoutFingerprint) {
         const outcome = hasFingerprint ? `${ASSET_LINKS_PATH} leaves it out` : `this export has no ${ASSET_LINKS_PATH}`;
-        yield* Effect.logWarning(`android: EAS holds a keystore for ${packageName} but reports no SHA-256 fingerprint for it, so ${outcome} and App Links will not open an app signed with that keystore`);
+        yield* Effect.logWarning(
+          `android: EAS holds a keystore for ${packageName} but reports no SHA-256 fingerprint for it, so ${outcome} and App Links will not open an app signed with that keystore`,
+        );
       } else if (!hasFingerprint) {
-        yield* Effect.logWarning(`android: EAS holds no keystore for ${packageName} yet, so this export has no ${ASSET_LINKS_PATH} and App Links will not open the app until a deploy after its first build`);
+        yield* Effect.logWarning(
+          `android: EAS holds no keystore for ${packageName} yet, so this export has no ${ASSET_LINKS_PATH} and App Links will not open the app until a deploy after its first build`,
+        );
       }
     }
 
@@ -210,10 +216,15 @@ export class DeployerImpl extends implementing(appExpoModules.Deployer).uses(
     if (Option.isSome(installed.artifactUrl)) {
       installedApk = installed.artifactUrl.value;
     } else {
-      yield* Effect.log(`android: install-links.json names build ${installed.buildId} without its APK (written before jive-abstract-app-expo 0.9.0); asking EAS for it`);
+      yield* Effect.log(
+        `android: install-links.json names build ${installed.buildId} without its APK (written before jive-abstract-app-expo 0.9.0); asking EAS for it`,
+      );
       const found = yield* pipe(
         effunct(() => this.dependencies.Eas.waitForBuild({ buildId: installed.buildId }))(),
-        Effect.mapError((reason) => `install-links.json names build ${installed.buildId}, whose APK EAS can't give, so build ${build.buildId} can't be proven to upgrade it: ${reason}`),
+        Effect.mapError(
+          (reason) =>
+            `install-links.json names build ${installed.buildId}, whose APK EAS can't give, so build ${build.buildId} can't be proven to upgrade it: ${reason}`,
+        ),
       );
       if (Option.isNone(found.artifactUrl)) return yield* Effect.fail(`EAS reports build ${installed.buildId} finished without a download link`);
       installedApk = found.artifactUrl.value;

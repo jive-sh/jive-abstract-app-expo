@@ -17,7 +17,10 @@ export const audit = makeCicdCommand(
     const missing: Array<string> = [];
     for (const { name: environment } of deployableEnvironments(config)) {
       const indexHtml = join(webExportDir(environment), "index.html");
-      const exists = yield* pipe(fs.exists(indexHtml), Effect.mapError((e) => `Cannot check for ${indexHtml}: ${e.message}`));
+      const exists = yield* pipe(
+        fs.exists(indexHtml),
+        Effect.mapError((e) => `Cannot check for ${indexHtml}: ${e.message}`),
+      );
       if (!exists) missing.push(`${environment} (${indexHtml})`);
     }
     if (missing.length > 0) return yield* Effect.fail(`No web export for ${missing.join(", ")}; run jive:cicd:build first`);

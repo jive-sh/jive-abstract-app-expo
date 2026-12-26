@@ -10,7 +10,9 @@ import { environmentVariable } from "./environment";
 export function* readExpoToken(): EffectGen<string, string> {
   const maybeToken = environmentVariable(EXPO_TOKEN_SECRET);
   if (Option.isNone(maybeToken)) {
-    return yield* Effect.fail(`${EXPO_TOKEN_SECRET} is not set. EAS authenticates CI with an access token (https://docs.expo.dev/accounts/programmatic-access/); add it to the repository's secrets and to jive.cicd.requiredSecrets`);
+    return yield* Effect.fail(
+      `${EXPO_TOKEN_SECRET} is not set. EAS authenticates CI with an access token (https://docs.expo.dev/accounts/programmatic-access/); add it to the repository's secrets and to jive.cicd.requiredSecrets`,
+    );
   }
   return maybeToken.value;
 }

@@ -17,17 +17,26 @@ function writeWith(files: Readonly<Record<string, string>>, maybeSource: Option.
   const folder = new Map(Object.entries(files).map(([name, text]) => [resolve(process.cwd(), name), text]));
   const fileSystem = FileSystem.layerNoop({
     exists: (path) => Effect.succeed(folder.has(path)),
-    readFileString: (path) => Option.match(Option.fromUndefinedOr(folder.get(path)), {
-      onNone: () => Effect.die(`read ${path}, which doesn't exist`),
-      onSome: (text) => Effect.succeed(text),
-    }),
-    writeFileString: (path, text) => Effect.sync(() => { folder.set(path, text); }),
-    remove: (path) => Effect.sync(() => { folder.delete(path); }),
+    readFileString: (path) =>
+      Option.match(Option.fromUndefinedOr(folder.get(path)), {
+        onNone: () => Effect.die(`read ${path}, which doesn't exist`),
+        onSome: (text) => Effect.succeed(text),
+      }),
+    writeFileString: (path, text) =>
+      Effect.sync(() => {
+        folder.set(path, text);
+      }),
+    remove: (path) =>
+      Effect.sync(() => {
+        folder.delete(path);
+      }),
   });
   return pipe(
-    Effect.result(effunct(function* (): EffectGen<void, string, AppExpoModules.Expo> {
-      yield* (yield* appExpoModules.Expo).writeGeneratedConfig(maybeSource);
-    })()),
+    Effect.result(
+      effunct(function* (): EffectGen<void, string, AppExpoModules.Expo> {
+        yield* (yield* appExpoModules.Expo).writeGeneratedConfig(maybeSource);
+      })(),
+    ),
     Effect.map((result) => ({ result, files: Object.fromEntries([...folder].map(([path, text]) => [path.slice(process.cwd().length + 1), text])) })),
     Effect.provide(pipe(ExpoImpl.Layer, Layer.provide(Layer.mergeAll(ProcessImpl.mockLayer({}), fileSystem)))),
   );

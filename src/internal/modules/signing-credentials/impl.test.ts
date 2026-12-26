@@ -20,7 +20,12 @@ const FORMATTED = Array.from({ length: 4 }, () => "01:23:45:67:89:AB:CD:EF").joi
 /** Runs `program` against an API that answers every operation with `data`, the JSON text of a GraphQL response's data. */
 function withData<A>(data: string, program: () => EffectGen<A, string, AppExpoModules.SigningCredentials>) {
   const requests: Array<Operation> = [];
-  const api = fakeExpoApi((operation) => Effect.sync(() => { requests.push(operation); return data; }));
+  const api = fakeExpoApi((operation) =>
+    Effect.sync(() => {
+      requests.push(operation);
+      return data;
+    }),
+  );
   return pipe(
     Effect.result(effunct(program)()),
     Effect.map((result) => ({ result, requests })),
@@ -35,16 +40,19 @@ describe("androidKeystores", () => {
     return yield* (yield* appExpoModules.SigningCredentials).androidKeystores({ projectId: "p", packageName: "sh.jive.app" });
   };
   const keystore = (fingerprint: string) => `{ "androidKeystore": { "sha256CertificateFingerprint": ${fingerprint} } }`;
-  const android = (...keystores: ReadonlyArray<string>) => ofProject("androidAppCredentials", [`{ "androidAppBuildCredentialsList": [${keystores.join(", ")}] }`]);
+  const android = (...keystores: ReadonlyArray<string>) =>
+    ofProject("androidAppCredentials", [`{ "androidAppBuildCredentialsList": [${keystores.join(", ")}] }`]);
 
   test("lists every keystore's fingerprint once, as colon-separated uppercase hex, never asking for keystore secrets", function* () {
     const { result, requests } = yield* withData(android(keystore(`"${HEX}"`), keystore(`"${FORMATTED}"`), '{ "androidKeystore": null }'), read);
     expect(result).toEqual(Result.succeed({ sha256Fingerprints: [FORMATTED], someWithoutFingerprint: false }));
-    expect(requests).toEqual([{
-      operationName: "JiveAppExpoAndroidSigning",
-      variables: { appId: "p", packageName: "sh.jive.app" },
-      document: expect.stringContaining("androidKeystore { sha256CertificateFingerprint }"),
-    }]);
+    expect(requests).toEqual([
+      {
+        operationName: "JiveAppExpoAndroidSigning",
+        variables: { appId: "p", packageName: "sh.jive.app" },
+        document: expect.stringContaining("androidKeystore { sha256CertificateFingerprint }"),
+      },
+    ]);
     expect(requests.map(({ document }) => document).join()).not.toContain("Password");
   });
 
@@ -53,8 +61,9 @@ describe("androidKeystores", () => {
     expect((yield* withData(ofProject("androidAppCredentials", []), read)).result).toEqual(Result.succeed(none));
     expect((yield* withData(android('{ "androidKeystore": null }'), read)).result).toEqual(Result.succeed(none));
     expect((yield* withData(android(keystore("null")), read)).result).toEqual(Result.succeed({ sha256Fingerprints: [], someWithoutFingerprint: true }));
-    expect((yield* withData(android(keystore("null"), keystore(`"${HEX}"`)), read)).result)
-      .toEqual(Result.succeed({ sha256Fingerprints: [FORMATTED], someWithoutFingerprint: true }));
+    expect((yield* withData(android(keystore("null"), keystore(`"${HEX}"`)), read)).result).toEqual(
+      Result.succeed({ sha256Fingerprints: [FORMATTED], someWithoutFingerprint: true }),
+    );
   });
 
   test("fails on a fingerprint that is not 32 bytes", function* () {
@@ -73,13 +82,26 @@ describe("appleTeam", () => {
   const OTHER_APP = credentials({ bundleIdentifier: "sh.jive.other", appleTeam: team("OTHER00000"), identifierTeam: "null" });
 
   const cases = [
-    { name: "is the team of the credentials for this bundle identifier", appleTeam: team("ABCDE12345"), identifierTeam: team("OTHER00000"), expected: AppleTeam.Team({ id: "ABCDE12345" }) },
-    { name: "is the app identifier's team when the credentials name none", appleTeam: "null", identifierTeam: team("ABCDE12345"), expected: AppleTeam.Team({ id: "ABCDE12345" }) },
+    {
+      name: "is the team of the credentials for this bundle identifier",
+      appleTeam: team("ABCDE12345"),
+      identifierTeam: team("OTHER00000"),
+      expected: AppleTeam.Team({ id: "ABCDE12345" }),
+    },
+    {
+      name: "is the app identifier's team when the credentials name none",
+      appleTeam: "null",
+      identifierTeam: team("ABCDE12345"),
+      expected: AppleTeam.Team({ id: "ABCDE12345" }),
+    },
     { name: "says so when EAS holds credentials that name no team", appleTeam: "null", identifierTeam: "null", expected: AppleTeam.NoTeam() },
   ];
   for (const { name, appleTeam, identifierTeam, expected } of cases) {
     test(name, function* () {
-      const { result } = yield* withData(ofProject("iosAppCredentials", [OTHER_APP, credentials({ bundleIdentifier: "sh.jive.app", appleTeam, identifierTeam })]), read);
+      const { result } = yield* withData(
+        ofProject("iosAppCredentials", [OTHER_APP, credentials({ bundleIdentifier: "sh.jive.app", appleTeam, identifierTeam })]),
+        read,
+      );
       expect(result).toEqual(Result.succeed(expected));
     });
   }

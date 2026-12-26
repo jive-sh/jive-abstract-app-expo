@@ -26,13 +26,18 @@ export function nativeChannel(environment: string): string {
  * the pipeline edited would not survive into the next run.
  */
 export function renderEasJson(config: AppExpoConfig): string {
-  const build = Object.fromEntries(Object.entries(config.environments).map(([name, environment]) => [nativeChannel(name), {
-    channel: nativeChannel(name),
-    distribution: config.native.distribution,
-    environment: environment.easEnvironment,
-    env: environment.variables,
-    autoIncrement: true,
-    ...(config.native.distribution === "internal" ? { android: { buildType: "apk" } } : {}),
-  }]));
+  const build = Object.fromEntries(
+    Object.entries(config.environments).map(([name, environment]) => [
+      nativeChannel(name),
+      {
+        channel: nativeChannel(name),
+        distribution: config.native.distribution,
+        environment: environment.easEnvironment,
+        env: environment.variables,
+        autoIncrement: true,
+        ...(config.native.distribution === "internal" ? { android: { buildType: "apk" } } : {}),
+      },
+    ]),
+  );
   return `${Formatter.formatJson({ cli: { version: EAS_CLI_VERSION_RANGE, appVersionSource: "remote" }, build }, { space: 2 })}\n`;
 }

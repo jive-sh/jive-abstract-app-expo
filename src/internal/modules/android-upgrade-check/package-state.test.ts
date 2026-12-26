@@ -4,7 +4,9 @@ import { crashesOf, installedPackageState, isAndroidPackageName } from "./packag
 
 test("accepts application ids as Android documents them, and nothing a shell would interpret", () => {
   expect(["sh.jive.app", "com.Example_1.my_app", "a.b"].filter(isAndroidPackageName)).toEqual(["sh.jive.app", "com.Example_1.my_app", "a.b"]);
-  expect(["app", "sh..app", ".sh.app", "sh.app.", "sh._app", "sh.1app", "sh.app;id", "sh.app id", "sh.$(id)", "sh.app\n"].filter(isAndroidPackageName)).toEqual([]);
+  expect(["app", "sh..app", ".sh.app", "sh.app.", "sh._app", "sh.1app", "sh.app;id", "sh.app id", "sh.$(id)", "sh.app\n"].filter(isAndroidPackageName)).toEqual(
+    [],
+  );
 });
 
 /** Shaped like `adb shell dumpsys package <name>` on Android 15; the installed package's section comes first. */

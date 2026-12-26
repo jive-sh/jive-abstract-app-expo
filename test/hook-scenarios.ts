@@ -76,28 +76,40 @@ export const COMMANDS: HookInput["commands"] = [
   { matching: "eas build:view new-android", result: printed(FINISHED_ANDROID) },
   {
     matching: "eas deploy ",
-    result: printed(JSON.stringify({
-      identifier: "deployed",
-      url: "https://my-app--pr-42-1a2b3c4d.expo.app",
-      aliases: [{ id: "alias-1", name: "staging", url: "https://my-app--staging.expo.app" }],
-      production: { id: "production-1", url: "https://my-app.expo.app" },
-    })),
+    result: printed(
+      JSON.stringify({
+        identifier: "deployed",
+        url: "https://my-app--pr-42-1a2b3c4d.expo.app",
+        aliases: [{ id: "alias-1", name: "staging", url: "https://my-app--staging.expo.app" }],
+        production: { id: "production-1", url: "https://my-app.expo.app" },
+      }),
+    ),
   },
   { matching: "aapt2 dump badging", result: printed("package: name='com.example.app' versionCode='13' versionName='1.0.0'\n") },
-  { matching: "aapt2 dump resources", result: printed("    resource 0x7f0f0062 string/expo_runtime_version\n      () \"1.0.0\"\n") },
+  { matching: "aapt2 dump resources", result: printed('    resource 0x7f0f0062 string/expo_runtime_version\n      () "1.0.0"\n') },
   { matching: "adb shell getprop sys.boot_completed", result: printed("1\n") },
   { matching: "adb shell id -u", result: printed("0\n") },
   { matching: "adb shell pidof", result: printed("4242\n") },
-  { matching: "adb shell dumpsys package", result: printed("  Package [com.example.app]\n    versionCode=13 minSdk=24\n    firstInstallTime=2026-12-10 06:28:00\n") },
+  {
+    matching: "adb shell dumpsys package",
+    result: printed("  Package [com.example.app]\n    versionCode=13 minSdk=24\n    firstInstallTime=2026-12-10 06:28:00\n"),
+  },
   { matching: "adb shell cat ", result: printed("written-before-the-upgrade\n") },
 ];
 
 /** The install-links.json the site serves before the deploy, naming the build phones have. */
 export const INSTALLED = {
   matching: "install-links.json",
-  reply: answered(JSON.stringify({
-    android: { buildId: "old-android", url: "https://expo.dev/old-android", runtimeVersion: "0.9.0", artifactUrl: "https://expo.dev/artifacts/eas/old-android.apk" },
-  })),
+  reply: answered(
+    JSON.stringify({
+      android: {
+        buildId: "old-android",
+        url: "https://expo.dev/old-android",
+        runtimeVersion: "0.9.0",
+        artifactUrl: "https://expo.dev/artifacts/eas/old-android.apk",
+      },
+    }),
+  ),
 };
 
 export const FINGERPRINT = "0123456789ABCDEF".repeat(4);
@@ -118,15 +130,25 @@ export const REPLIES: HookInput["replies"] = [
   { matching: "/artifacts/eas/", reply: { status: 200, contentType: "application/octet-stream", body: "apk" } },
   {
     matching: "JiveAppExpoIosSigning",
-    reply: answered('{ "data": { "app": { "byId": { "id": "p", "iosAppCredentials": [{ "appleTeam": null, "appleAppIdentifier": { "bundleIdentifier": "com.example.app", "appleTeam": { "appleTeamIdentifier": "ABCDE12345" } } }] } } } }'),
+    reply: answered(
+      '{ "data": { "app": { "byId": { "id": "p", "iosAppCredentials": [{ "appleTeam": null, "appleAppIdentifier": { "bundleIdentifier": "com.example.app", "appleTeam": { "appleTeamIdentifier": "ABCDE12345" } } }] } } } }',
+    ),
   },
   {
     matching: "JiveAppExpoAndroidSigning",
-    reply: answered(`{ "data": { "app": { "byId": { "id": "p", "androidAppCredentials": [{ "androidAppBuildCredentialsList": [{ "androidKeystore": { "sha256CertificateFingerprint": "${FINGERPRINT}" } }, { "androidKeystore": null }] }] } } } }`),
+    reply: answered(
+      `{ "data": { "app": { "byId": { "id": "p", "androidAppCredentials": [{ "androidAppBuildCredentialsList": [{ "androidKeystore": { "sha256CertificateFingerprint": "${FINGERPRINT}" } }, { "androidKeystore": null }] }] } } } }`,
+    ),
   },
   { matching: "JiveAppExpoFindCustomDomain", reply: NO_DOMAIN },
-  { matching: "JiveAppExpoRegisterCustomDomain", reply: answered(`{ "data": { "customDomain": { "registerCustomDomain": ${customDomain("app.example.com")} } } }`) },
-  { matching: "JiveAppExpoRefreshCustomDomain", reply: answered(`{ "data": { "customDomain": { "refreshCustomDomain": ${customDomain("app.example.com")} } } }`) },
+  {
+    matching: "JiveAppExpoRegisterCustomDomain",
+    reply: answered(`{ "data": { "customDomain": { "registerCustomDomain": ${customDomain("app.example.com")} } } }`),
+  },
+  {
+    matching: "JiveAppExpoRefreshCustomDomain",
+    reply: answered(`{ "data": { "customDomain": { "refreshCustomDomain": ${customDomain("app.example.com")} } } }`),
+  },
   { matching: "JiveAppExpoDeleteCustomDomain", reply: answered('{ "data": { "customDomain": { "deleteCustomDomain": { "id": "domain-1" } } } }') },
 ];
 

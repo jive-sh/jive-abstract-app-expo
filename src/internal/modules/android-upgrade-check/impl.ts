@@ -57,11 +57,10 @@ function seconds(startedAt: number): string {
   return `${Math.round((Date.now() - startedAt) / 1000)} s`;
 }
 
-export class AndroidUpgradeCheckImpl extends implementing(appExpoModules.AndroidUpgradeCheck).uses(
-  appExpoModules.Process,
-  HttpClient.HttpClient,
-  FileSystem.FileSystem,
-) implements IAndroidUpgradeCheck {
+export class AndroidUpgradeCheckImpl
+  extends implementing(appExpoModules.AndroidUpgradeCheck).uses(appExpoModules.Process, HttpClient.HttpClient, FileSystem.FileSystem)
+  implements IAndroidUpgradeCheck
+{
   *prove(input: AndroidUpgrade): EffectGen<void, string> {
     yield* pipe(effunct(() => this.proveInScope(input))(), Effect.scoped);
   }
@@ -77,9 +76,14 @@ export class AndroidUpgradeCheckImpl extends implementing(appExpoModules.Android
     // adb joins a `shell` command's arguments into one line the device's shell parses, so the package name, which
     // reaches that line, must be one Android itself would accept, and so free of anything the shell interprets.
     if (!isAndroidPackageName(packageName)) return yield* Effect.fail(`"${packageName}" is not an Android package name`);
-    yield* Effect.log(`android: proving build ${upgrade.buildId} (runtime ${upgrade.runtimeVersion}) upgrades build ${installed.buildId}, which install-links.json names today`);
+    yield* Effect.log(
+      `android: proving build ${upgrade.buildId} (runtime ${upgrade.runtimeVersion}) upgrades build ${installed.buildId}, which install-links.json names today`,
+    );
 
-    const folder = yield* pipe(this.getDependency(FileSystem.FileSystem).makeTempDirectoryScoped(), Effect.mapError((e) => `Cannot make a folder for the APKs: ${e.message}`));
+    const folder = yield* pipe(
+      this.getDependency(FileSystem.FileSystem).makeTempDirectoryScoped(),
+      Effect.mapError((e) => `Cannot make a folder for the APKs: ${e.message}`),
+    );
     const installedApk = yield* this.download({ build: installed, path: join(folder, "installed.apk") });
     const upgradeApk = yield* this.download({ build: upgrade, path: join(folder, "upgrade.apk") });
     yield* this.run({ command: "sh", args: ["-c", `yes | "${tools.sdkmanager}" --licenses > /dev/null`] });
@@ -90,7 +94,10 @@ export class AndroidUpgradeCheckImpl extends implementing(appExpoModules.Android
     // $XDG_CONFIG_HOME/.android first, which GitHub's ubuntu runners set, while emulator 37.3 never reads
     // XDG_CONFIG_HOME. ANDROID_AVD_HOME is the one place both read first.
     const avdHome = join(folder, "avd");
-    yield* pipe(this.getDependency(FileSystem.FileSystem).makeDirectory(avdHome), Effect.mapError((e) => `Cannot make a folder for the emulator's AVD: ${e.message}`));
+    yield* pipe(
+      this.getDependency(FileSystem.FileSystem).makeDirectory(avdHome),
+      Effect.mapError((e) => `Cannot make a folder for the emulator's AVD: ${e.message}`),
+    );
     yield* this.startEmulator({ tools, avdHome });
 
     yield* this.adb(tools, ["install", installedApk], `install build ${installed.buildId}`);
@@ -103,14 +110,19 @@ export class AndroidUpgradeCheckImpl extends implementing(appExpoModules.Android
     const after = yield* this.packageState({ tools, packageName });
     const marker = (yield* this.adb(tools, ["shell", `cat /data/data/${packageName}/${MARKER_FILE}`], "read the marker back")).trim();
 
-    if (marker !== MARKER_VALUE) return yield* Effect.fail(`build ${upgrade.buildId} lost the app's data: the marker read "${marker}" after the upgrade, not "${MARKER_VALUE}"`);
+    if (marker !== MARKER_VALUE)
+      return yield* Effect.fail(`build ${upgrade.buildId} lost the app's data: the marker read "${marker}" after the upgrade, not "${MARKER_VALUE}"`);
     if (after.firstInstallTime !== before.firstInstallTime) {
-      return yield* Effect.fail(`build ${upgrade.buildId} installed as a new app, not an upgrade: its first-install time changed from ${before.firstInstallTime} to ${after.firstInstallTime}`);
+      return yield* Effect.fail(
+        `build ${upgrade.buildId} installed as a new app, not an upgrade: its first-install time changed from ${before.firstInstallTime} to ${after.firstInstallTime}`,
+      );
     }
     if (after.versionCode !== upgradeVersionCode) {
       return yield* Effect.fail(`the device runs version code ${after.versionCode} after the upgrade, not build ${upgrade.buildId}'s ${upgradeVersionCode}`);
     }
-    yield* Effect.log(`android: build ${upgrade.buildId} upgrades build ${installed.buildId}, keeps its data and runs runtime ${upgrade.runtimeVersion}; the check took ${seconds(startedAt)}`);
+    yield* Effect.log(
+      `android: build ${upgrade.buildId} upgrades build ${installed.buildId}, keeps its data and runs runtime ${upgrade.runtimeVersion}; the check took ${seconds(startedAt)}`,
+    );
   }
 
   private *download(input: { readonly build: AndroidBuildApk; readonly path: string }): EffectGen<string, string> {
@@ -122,14 +134,25 @@ export class AndroidUpgradeCheckImpl extends implementing(appExpoModules.Android
       Effect.mapError((e) => failed(e.message)),
     );
     if (response.status !== 200) return yield* Effect.fail(failed(`HTTP ${response.status}`));
-    const bytes = yield* pipe(response.arrayBuffer, Effect.mapError((e) => failed(e.message)));
-    yield* pipe(this.getDependency(FileSystem.FileSystem).writeFile(path, new Uint8Array(bytes)), Effect.mapError((e) => failed(e.message)));
+    const bytes = yield* pipe(
+      response.arrayBuffer,
+      Effect.mapError((e) => failed(e.message)),
+    );
+    yield* pipe(
+      this.getDependency(FileSystem.FileSystem).writeFile(path, new Uint8Array(bytes)),
+      Effect.mapError((e) => failed(e.message)),
+    );
     yield* Effect.log(`android: downloaded build ${build.buildId}'s APK (${Math.round(bytes.byteLength / 1_000_000)} MB) in ${seconds(startedAt)}`);
     return path;
   }
 
   /** Checks the APK is the app's and carries the runtime version, before any emulator starts; returns its version code. */
-  private *checkUpgradeApk(input: { readonly tools: SdkTools; readonly apk: string; readonly packageName: string; readonly runtimeVersion: string }): EffectGen<string, string> {
+  private *checkUpgradeApk(input: {
+    readonly tools: SdkTools;
+    readonly apk: string;
+    readonly packageName: string;
+    readonly runtimeVersion: string;
+  }): EffectGen<string, string> {
     const { tools, apk } = input;
     const { packageName, versionCode } = yield* pipe(
       Effect.fromResult(apkPackageOf(yield* this.output({ command: tools.aapt2, args: ["dump", "badging", apk] }))),
@@ -158,10 +181,17 @@ export class AndroidUpgradeCheckImpl extends implementing(appExpoModules.Android
     yield* this.run({ command: tools.sdkmanager, args: ["--install", "emulator", "platform-tools", SYSTEM_IMAGE] });
     // The emulator needs KVM, which GitHub's Linux runners have but don't open to the runner's user.
     yield* pipe(
-      effunct(() => this.run({
-        command: "sudo",
-        args: ["-n", "sh", "-c", `echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' > /etc/udev/rules.d/99-jive-upgrade-check-kvm.rules && udevadm control --reload-rules && udevadm trigger --name-match=kvm`],
-      }))(),
+      effunct(() =>
+        this.run({
+          command: "sudo",
+          args: [
+            "-n",
+            "sh",
+            "-c",
+            `echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' > /etc/udev/rules.d/99-jive-upgrade-check-kvm.rules && udevadm control --reload-rules && udevadm trigger --name-match=kvm`,
+          ],
+        }),
+      )(),
       Effect.mapError((reason) => `The emulator needs KVM, opened with passwordless sudo as on GitHub's Linux runners; this runner refused: ${reason}`),
     );
     yield* this.dependencies.Process.run({
@@ -197,7 +227,14 @@ export class AndroidUpgradeCheckImpl extends implementing(appExpoModules.Android
 
   private *waitForBoot(tools: SdkTools): EffectGen<void, string> {
     yield* this.adb(tools, ["wait-for-device"], "connect to the emulator");
-    while ((yield* this.dependencies.Process.result({ command: tools.adb, args: ["shell", "getprop", "sys.boot_completed"], cwd: process.cwd(), env: {} })).stdout.trim() !== "1") {
+    while (
+      (yield* this.dependencies.Process.result({
+        command: tools.adb,
+        args: ["shell", "getprop", "sys.boot_completed"],
+        cwd: process.cwd(),
+        env: {},
+      })).stdout.trim() !== "1"
+    ) {
       yield* Effect.sleep(Duration.seconds(5));
     }
   }

@@ -23,15 +23,18 @@ export enum AppExpoModules {
   Deployer = "Deployer",
 }
 
-export const appExpoModules = interfaces<AppExpoModules, {
-  Process: IProcess;
-  Package: IPackage;
-  Expo: IExpo;
-  Eas: IEas;
-  ExpoApi: IExpoApi;
-  CustomDomains: ICustomDomains;
-  SigningCredentials: ISigningCredentials;
-  SiteInstallLinks: ISiteInstallLinks;
-  AndroidUpgradeCheck: IAndroidUpgradeCheck;
-  Deployer: IDeployer;
-}>(AppExpoModules);
+export const appExpoModules = interfaces<
+  AppExpoModules,
+  {
+    Process: IProcess;
+    Package: IPackage;
+    Expo: IExpo;
+    Eas: IEas;
+    ExpoApi: IExpoApi;
+    CustomDomains: ICustomDomains;
+    SigningCredentials: ISigningCredentials;
+    SiteInstallLinks: ISiteInstallLinks;
+    AndroidUpgradeCheck: IAndroidUpgradeCheck;
+    Deployer: IDeployer;
+  }
+>(AppExpoModules);

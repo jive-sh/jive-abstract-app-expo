@@ -12,7 +12,11 @@ function describe(input: ProcessInput): string {
 function forwardToStderr<E>(stream: Stream.Stream<Uint8Array, E>): Effect.Effect<string, E> {
   return pipe(
     stream,
-    Stream.tap((chunk) => Effect.sync(() => { process.stderr.write(chunk); })),
+    Stream.tap((chunk) =>
+      Effect.sync(() => {
+        process.stderr.write(chunk);
+      }),
+    ),
     Stream.decodeText(),
     Stream.mkString,
   );
@@ -41,23 +45,31 @@ export class ProcessImpl extends implementing(appExpoModules.Process).uses(Child
 
   *background(input: ProcessInput): EffectGen<BackgroundProcess, string, Scope.Scope> {
     const handle = yield* pipe(
-      this.getDependency(ChildProcessSpawner.ChildProcessSpawner).spawn(ChildProcess.make(input.command, [...input.args], {
-        cwd: input.cwd,
-        env: input.env,
-        extendEnv: true,
-        stdin: "ignore",
-        stdout: "pipe",
-        stderr: "inherit",
-      })),
+      this.getDependency(ChildProcessSpawner.ChildProcessSpawner).spawn(
+        ChildProcess.make(input.command, [...input.args], {
+          cwd: input.cwd,
+          env: input.env,
+          extendEnv: true,
+          stdin: "ignore",
+          stdout: "pipe",
+          stderr: "inherit",
+        }),
+      ),
       Effect.mapError((e) => `Cannot start ${describe(input)}: ${e.message}`),
     );
     // The emulator prints why it can't start (an unknown AVD, no KVM) on stdout; this process's stdout isn't the log.
-    yield* Effect.forkScoped(pipe(
-      forwardToStderr(handle.stdout),
-      Effect.catch((e) => Effect.logWarning(`Lost the output of ${describe(input)}: ${e.message}`)),
-    ));
+    yield* Effect.forkScoped(
+      pipe(
+        forwardToStderr(handle.stdout),
+        Effect.catch((e) => Effect.logWarning(`Lost the output of ${describe(input)}: ${e.message}`)),
+      ),
+    );
     return {
-      exitCode: pipe(handle.exitCode, Effect.map(Number), Effect.mapError((e) => `Lost track of ${describe(input)}: ${e.message}`)),
+      exitCode: pipe(
+        handle.exitCode,
+        Effect.map(Number),
+        Effect.mapError((e) => `Lost track of ${describe(input)}: ${e.message}`),
+      ),
     };
   }
 
@@ -65,19 +77,24 @@ export class ProcessImpl extends implementing(appExpoModules.Process).uses(Child
     const spawner = this.getDependency(ChildProcessSpawner.ChildProcessSpawner);
     return yield* pipe(
       Effect.gen(function* () {
-        const handle = yield* spawner.spawn(ChildProcess.make(input.command, [...input.args], {
-          cwd: input.cwd,
-          env: input.env,
-          extendEnv: true,
-          stdin: "ignore",
-          stdout: "pipe",
-          stderr: "pipe",
-        }));
-        const [stdout, stderr, exitCode] = yield* Effect.all([
-          options.forwardStdout ? forwardToStderr(handle.stdout) : pipe(handle.stdout, Stream.decodeText(), Stream.mkString),
-          forwardToStderr(handle.stderr),
-          handle.exitCode,
-        ], { concurrency: 3 });
+        const handle = yield* spawner.spawn(
+          ChildProcess.make(input.command, [...input.args], {
+            cwd: input.cwd,
+            env: input.env,
+            extendEnv: true,
+            stdin: "ignore",
+            stdout: "pipe",
+            stderr: "pipe",
+          }),
+        );
+        const [stdout, stderr, exitCode] = yield* Effect.all(
+          [
+            options.forwardStdout ? forwardToStderr(handle.stdout) : pipe(handle.stdout, Stream.decodeText(), Stream.mkString),
+            forwardToStderr(handle.stderr),
+            handle.exitCode,
+          ],
+          { concurrency: 3 },
+        );
         return { exitCode: Number(exitCode), stdout, stderr };
       }),
       Effect.scoped,

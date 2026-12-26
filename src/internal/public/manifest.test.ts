@@ -14,7 +14,11 @@ const FIELDS = {
 };
 const decodeText = Schema.decodeUnknownSync(Schema.fromJsonString(AppExpoSchema));
 const decode = (fields: Readonly<Record<string, string>>) =>
-  decodeText(`{${Object.entries({ ...FIELDS, ...fields }).map(([name, text]) => `"${name}": ${text}`).join(", ")}}`);
+  decodeText(
+    `{${Object.entries({ ...FIELDS, ...fields })
+      .map(([name, text]) => `"${name}": ${text}`)
+      .join(", ")}}`,
+  );
 
 describe("AppExpoSchema", () => {
   test("reads a null domain and preview as none", () => {
@@ -55,8 +59,10 @@ describe("crossFieldErrors", () => {
   const aliased = (alias: string): EnvironmentConfig => ({ ...production, web: { alias } });
 
   const { cicd } = exampleApp(EXAMPLE_CONFIG).jive;
-  const deploying = (...environments: readonly [string, ...ReadonlyArray<string>]): CicdConfig =>
-    ({ ...cicd, deploy: { ...cicd.deploy, branches: { main: environments }, previews: false } });
+  const deploying = (...environments: readonly [string, ...ReadonlyArray<string>]): CicdConfig => ({
+    ...cicd,
+    deploy: { ...cicd.deploy, branches: { main: environments }, previews: false },
+  });
   const ANDROID: AppExpoConfig = { ...EXAMPLE_CONFIG, native: { platforms: ["android"], distribution: "internal" }, preview: Option.none() };
   const configuring = (environments: AppExpoConfig["environments"]): AppExpoConfig => ({ ...ANDROID, environments });
   const PRODUCTION = configuring({ Production: production });
@@ -74,16 +80,19 @@ describe("crossFieldErrors", () => {
 
   test("requires the preview block exactly when previews are on", () => {
     const production = deploying("Production");
-    expect(crossFieldErrors({ ...production, deploy: { ...production.deploy, previews: true } }, PRODUCTION))
-      .toEqual(["cicd.deploy.previews is true, so jive.app-expo.preview must be set"]);
-    expect(crossFieldErrors(production, { ...PRODUCTION, preview: EXAMPLE_CONFIG.preview }))
-      .toEqual(["cicd.deploy.previews is false, so jive.app-expo.preview must be null"]);
+    expect(crossFieldErrors({ ...production, deploy: { ...production.deploy, previews: true } }, PRODUCTION)).toEqual([
+      "cicd.deploy.previews is true, so jive.app-expo.preview must be set",
+    ]);
+    expect(crossFieldErrors(production, { ...PRODUCTION, preview: EXAMPLE_CONFIG.preview })).toEqual([
+      "cicd.deploy.previews is false, so jive.app-expo.preview must be null",
+    ]);
   });
 
   test("requires a production environment for the domain to serve", () => {
     const onDomain = (config: AppExpoConfig): AppExpoConfig => ({ ...config, domain: Option.some("app.example.com") });
-    expect(crossFieldErrors(deploying("Staging"), onDomain(configuring({ Staging: aliased("staging") }))))
-      .toEqual(['jive.app-expo.domain serves production, so one environment must have "web": "production"']);
+    expect(crossFieldErrors(deploying("Staging"), onDomain(configuring({ Staging: aliased("staging") })))).toEqual([
+      'jive.app-expo.domain serves production, so one environment must have "web": "production"',
+    ]);
     expect(crossFieldErrors(deploying("Production"), onDomain(PRODUCTION))).toEqual([]);
   });
 
@@ -95,7 +104,9 @@ describe("crossFieldErrors", () => {
   });
 
   test("requires the Expo token among the secrets the pipeline passes to the hooks", () => {
-    expect(crossFieldErrors({ ...deploying("Production"), requiredSecrets: ["NPM_TOKEN"] }, PRODUCTION).join("\n")).toContain('cicd.requiredSecrets must include "EXPO_TOKEN"');
+    expect(crossFieldErrors({ ...deploying("Production"), requiredSecrets: ["NPM_TOKEN"] }, PRODUCTION).join("\n")).toContain(
+      'cicd.requiredSecrets must include "EXPO_TOKEN"',
+    );
   });
 
   test("rejects environments that share a native channel or cannot name one, for an app with native platforms", () => {
@@ -110,8 +121,22 @@ describe("crossFieldErrors", () => {
 
 test("the rendered package.schema.json describes each environment's fields, so the editor checks them as they are typed", () => {
   const { schema } = Schema.toJsonSchemaDocument(PackageJsonSchema);
-  expect(schema).toMatchObject({ properties: { jive: { properties: { [ABSTRACT_KEY]: { properties: { environments: { additionalProperties: {
-    required: ["web", "easEnvironment", "variables"],
-    properties: { variables: { propertyNames: { pattern: "^EXPO_PUBLIC_[A-Z0-9_]+$" } } },
-  } } } } } } } });
+  expect(schema).toMatchObject({
+    properties: {
+      jive: {
+        properties: {
+          [ABSTRACT_KEY]: {
+            properties: {
+              environments: {
+                additionalProperties: {
+                  required: ["web", "easEnvironment", "variables"],
+                  properties: { variables: { propertyNames: { pattern: "^EXPO_PUBLIC_[A-Z0-9_]+$" } } },
+                },
+              },
+            },
+          },
+        },
+      },
+    },
+  });
 });

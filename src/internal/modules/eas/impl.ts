@@ -45,7 +45,10 @@ const Builds = Schema.Array(Build);
 const nativeBuildOf = (build: typeof Build.Type): NativeBuild => ({
   id: build.id,
   status: build.status,
-  artifactUrl: pipe(Option.flatten(build.artifacts), Option.flatMap(({ buildUrl }) => Option.flatten(buildUrl))),
+  artifactUrl: pipe(
+    Option.flatten(build.artifacts),
+    Option.flatMap(({ buildUrl }) => Option.flatten(buildUrl)),
+  ),
 });
 
 /** How often, and for how long, a deploy checks on a build it waits for. EAS builds usually take 10 to 30 minutes. */
@@ -53,11 +56,7 @@ const BUILD_POLL_INTERVAL = "30 seconds";
 const BUILD_WAIT_LIMIT_MS = 2 * 60 * 60 * 1000;
 const FAILED_BUILD_STATUSES = new Set(["ERRORED", "CANCELED"]);
 
-function decodeJson<S extends Schema.Top & { readonly DecodingServices: never }>(
-  schema: S,
-  what: string,
-  stdout: string,
-): Effect.Effect<S["Type"], string> {
+function decodeJson<S extends Schema.Top & { readonly DecodingServices: never }>(schema: S, what: string, stdout: string): Effect.Effect<S["Type"], string> {
   return decodeJsonText({
     schema,
     text: stdout,
@@ -81,12 +80,17 @@ export class EasImpl extends implementing(appExpoModules.Eas).uses(appExpoModule
     });
     const deployArgs = [
       "deploy",
-      "--export-dir", input.exportDir,
-      "--dev-domain", input.subdomain,
-      "--environment", input.easEnvironment,
-      "--id", input.id,
+      "--export-dir",
+      input.exportDir,
+      "--dev-domain",
+      input.subdomain,
+      "--environment",
+      input.easEnvironment,
+      "--id",
+      input.id,
       ...promotionArgs,
-      "--json", "--non-interactive",
+      "--json",
+      "--non-interactive",
     ];
     const deployed = yield* this.easResult(deployArgs);
     if (deployed.exitCode === 0) return yield* this.promotedUrl(input.promotion, yield* decodeJson(DeployOutput, "eas deploy", deployed.stdout));
@@ -109,7 +113,12 @@ export class EasImpl extends implementing(appExpoModules.Eas).uses(appExpoModule
   private *promotedUrl(promotion: Promotion, output: Schema.Schema.Type<typeof DeployOutput>): EffectGen<WebDeployment, string> {
     const maybeUrl = Promotion.$match(promotion, {
       Production: () => Option.map(output.production, ({ url }) => url),
-      Alias: () => pipe(output.aliases, Option.flatMap(Arr.head), Option.map(({ url }) => url)),
+      Alias: () =>
+        pipe(
+          output.aliases,
+          Option.flatMap(Arr.head),
+          Option.map(({ url }) => url),
+        ),
       None: () => Option.some(output.url),
     });
     if (Option.isNone(maybeUrl)) return yield* Effect.fail(`EAS did not report the URL for its ${promotion._tag} promotion:\n${JSON.stringify(output)}`);
@@ -129,15 +138,27 @@ export class EasImpl extends implementing(appExpoModules.Eas).uses(appExpoModule
     readonly profile: string;
     readonly runtimeVersion: string;
   }): EffectGen<Option.Option<NativeBuild>, string> {
-    const builds = yield* decodeJson(Builds, "eas build:list", yield* this.eas([
-      "build:list",
-      "--platform", input.platform,
-      "--build-profile", input.profile,
-      "--runtime-version", input.runtimeVersion,
-      "--limit", "10",
-      "--json", "--non-interactive",
-    ]));
-    return Option.map(Arr.findFirst(builds, ({ status }) => USABLE_BUILD_STATUSES.has(status)), nativeBuildOf);
+    const builds = yield* decodeJson(
+      Builds,
+      "eas build:list",
+      yield* this.eas([
+        "build:list",
+        "--platform",
+        input.platform,
+        "--build-profile",
+        input.profile,
+        "--runtime-version",
+        input.runtimeVersion,
+        "--limit",
+        "10",
+        "--json",
+        "--non-interactive",
+      ]),
+    );
+    return Option.map(
+      Arr.findFirst(builds, ({ status }) => USABLE_BUILD_STATUSES.has(status)),
+      nativeBuildOf,
+    );
   }
 
   *waitForBuild(input: { readonly buildId: string }): EffectGen<NativeBuild, string> {
@@ -154,19 +175,23 @@ export class EasImpl extends implementing(appExpoModules.Eas).uses(appExpoModule
     }
   }
 
-  *startBuild(input: {
-    readonly platform: NativePlatform;
-    readonly profile: string;
-    readonly message: string;
-  }): EffectGen<NativeBuild, string> {
-    const builds = yield* decodeJson(Builds, "eas build", yield* this.eas([
-      "build",
-      "--platform", input.platform,
-      "--profile", input.profile,
-      "--message", input.message,
-      "--no-wait",
-      "--json", "--non-interactive",
-    ]));
+  *startBuild(input: { readonly platform: NativePlatform; readonly profile: string; readonly message: string }): EffectGen<NativeBuild, string> {
+    const builds = yield* decodeJson(
+      Builds,
+      "eas build",
+      yield* this.eas([
+        "build",
+        "--platform",
+        input.platform,
+        "--profile",
+        input.profile,
+        "--message",
+        input.message,
+        "--no-wait",
+        "--json",
+        "--non-interactive",
+      ]),
+    );
     const maybeBuild = Arr.head(builds);
     if (Option.isNone(maybeBuild)) return yield* Effect.fail("eas build reported no build");
     return nativeBuildOf(maybeBuild.value);
@@ -179,15 +204,24 @@ export class EasImpl extends implementing(appExpoModules.Eas).uses(appExpoModule
     readonly message: string;
     readonly variables: Readonly<Record<string, string>>;
   }): EffectGen<void, string> {
-    yield* this.eas([
-      "update",
-      "--platform", input.platform,
-      "--channel", input.channel,
-      "--environment", input.easEnvironment,
-      "--message", input.message,
-      "--input-dir", UPDATE_EXPORT_DIR,
-      "--json", "--non-interactive",
-    ], input.variables);
+    yield* this.eas(
+      [
+        "update",
+        "--platform",
+        input.platform,
+        "--channel",
+        input.channel,
+        "--environment",
+        input.easEnvironment,
+        "--message",
+        input.message,
+        "--input-dir",
+        UPDATE_EXPORT_DIR,
+        "--json",
+        "--non-interactive",
+      ],
+      input.variables,
+    );
   }
 
   /** Runs the package's own EAS CLI (the `eas-cli` peer dependency) and returns its stdout. */

@@ -22,11 +22,13 @@ describe("planWebDeployment", () => {
     planWebDeployment({ config, environment, context });
 
   test("production is promoted and served at the project's own subdomain", () => {
-    expect(plan("Production")).toEqual(Option.some({
-      id: "production-1a2b3c4d",
-      promotion: Promotion.Production(),
-      url: "https://my-app.expo.app/",
-    }));
+    expect(plan("Production")).toEqual(
+      Option.some({
+        id: "production-1a2b3c4d",
+        promotion: Promotion.Production(),
+        url: "https://my-app.expo.app/",
+      }),
+    );
   });
 
   test("production is served at the domain once one is configured", () => {
@@ -35,19 +37,23 @@ describe("planWebDeployment", () => {
   });
 
   test("an aliased environment is served at <subdomain>--<alias>", () => {
-    expect(plan("Staging")).toEqual(Option.some({
-      id: "alias-staging-1a2b3c4d",
-      promotion: Promotion.Alias({ alias: "staging" }),
-      url: "https://my-app--staging.expo.app/",
-    }));
+    expect(plan("Staging")).toEqual(
+      Option.some({
+        id: "alias-staging-1a2b3c4d",
+        promotion: Promotion.Alias({ alias: "staging" }),
+        url: "https://my-app--staging.expo.app/",
+      }),
+    );
   });
 
   test("a pull request preview is its own deployment per commit, with no alias", () => {
-    expect(plan("Preview")).toEqual(Option.some({
-      id: "pr-42-1a2b3c4d",
-      promotion: Promotion.None(),
-      url: "https://my-app--pr-42-1a2b3c4d.expo.app/",
-    }));
+    expect(plan("Preview")).toEqual(
+      Option.some({
+        id: "pr-42-1a2b3c4d",
+        promotion: Promotion.None(),
+        url: "https://my-app--pr-42-1a2b3c4d.expo.app/",
+      }),
+    );
   });
 
   test("a manual run's preview is named after its branch, as a DNS label", () => {

@@ -10,7 +10,9 @@ export function HomeScreen() {
       <Paragraph text="center">An Expo app built with Tamagui and deployed by Jive.</Paragraph>
       <Separator self="stretch" />
       <XStack items="center" gap="3">
-        <Button variant="outlined" onPress={() => setTaps(taps + 1)}>Tap me</Button>
+        <Button variant="outlined" onPress={() => setTaps(taps + 1)}>
+          Tap me
+        </Button>
         <Paragraph aria-label="Taps">{taps === 1 ? "1 tap" : `${taps} taps`}</Paragraph>
       </XStack>
     </YStack>

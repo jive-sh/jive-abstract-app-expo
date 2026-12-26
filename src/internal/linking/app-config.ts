@@ -28,12 +28,14 @@ export type NativeLinkingConfig = Readonly<Record<string, Readonly<Record<string
 const linkingByPlatform = (domain: string): Record<NativePlatform, NativeLinkingConfig[string]> => ({
   ios: { associatedDomains: [`applinks:${domain}`] },
   android: {
-    intentFilters: [{
-      action: "VIEW",
-      autoVerify: true,
-      data: [{ scheme: "https", host: domain }],
-      category: ["BROWSABLE", "DEFAULT"],
-    }],
+    intentFilters: [
+      {
+        action: "VIEW",
+        autoVerify: true,
+        data: [{ scheme: "https", host: domain }],
+        category: ["BROWSABLE", "DEFAULT"],
+      },
+    ],
   },
 });
 

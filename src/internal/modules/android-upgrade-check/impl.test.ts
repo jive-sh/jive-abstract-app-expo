@@ -66,15 +66,20 @@ function proveOn(device: Device, request: AndroidUpgrade = upgrade) {
   const environments: Array<{ readonly command: string; readonly env: Readonly<Record<string, string>> }> = [];
   const directories: Array<string> = [];
   const downloads: Array<string> = [];
-  const state: { installed: "none" | "old" | "new"; versionCode: string; firstInstallTime: string; marker: string } =
-    { installed: "none", versionCode: "0", firstInstallTime: "", marker: "" };
+  const state: { installed: "none" | "old" | "new"; versionCode: string; firstInstallTime: string; marker: string } = {
+    installed: "none",
+    versionCode: "0",
+    firstInstallTime: "",
+    marker: "",
+  };
   const answer = (input: ProcessInput): ProcessResult => {
     commands.push([input.command.replace(`${ANDROID_HOME}/`, ""), ...input.args].join(" "));
     environments.push({ command: [input.command, ...input.args].join(" "), env: input.env });
     const ok = (stdout: string): ProcessResult => ({ exitCode: 0, stdout, stderr: "" });
     const line = input.args.join(" ");
     if (input.command === aapt2) {
-      if (line.startsWith("dump badging ")) return ok(`package: name='${device.apkPackage}' versionCode='${device.apkVersionCode}' versionName='0.9.0'\nminSdkVersion:'24'\n`);
+      if (line.startsWith("dump badging "))
+        return ok(`package: name='${device.apkPackage}' versionCode='${device.apkVersionCode}' versionName='0.9.0'\nminSdkVersion:'24'\n`);
       return ok(`Binary APK\nPackage name=sh.jive.app id=7f\n    resource 0x7f0f0062 string/expo_runtime_version\n      () "${device.apkRuntime}"\n`);
     }
     if (input.command !== adb) return ok("");
@@ -113,9 +118,12 @@ function proveOn(device: Device, request: AndroidUpgrade = upgrade) {
     }
     return ok("");
   };
-  const failure = (input: ProcessInput, result: ProcessResult) => `${[input.command, ...input.args].join(" ")} exited with code ${result.exitCode}:\n${result.stdout}`;
+  const failure = (input: ProcessInput, result: ProcessResult) =>
+    `${[input.command, ...input.args].join(" ")} exited with code ${result.exitCode}:\n${result.stdout}`;
   const processes = ProcessImpl.mockLayer({
-    *result(input): EffectGen<ProcessResult, string> { return answer(input); },
+    *result(input): EffectGen<ProcessResult, string> {
+      return answer(input);
+    },
     *output(input): EffectGen<string, string> {
       const result = answer(input);
       if (result.exitCode !== 0) return yield* Effect.fail(failure(input, result));
@@ -131,19 +139,28 @@ function proveOn(device: Device, request: AndroidUpgrade = upgrade) {
       return { exitCode: Option.match(device.maybeEmulatorExitCode, { onNone: () => Effect.never, onSome: (exitCode) => Effect.succeed(exitCode) }) };
     },
   });
-  const client = HttpClient.make((request, url) => Effect.sync(() => {
-    downloads.push(url.href);
-    return HttpClientResponse.fromWeb(request, new Response(new Uint8Array(1024), { status: 200 }));
-  }));
+  const client = HttpClient.make((request, url) =>
+    Effect.sync(() => {
+      downloads.push(url.href);
+      return HttpClientResponse.fromWeb(request, new Response(new Uint8Array(1024), { status: 200 }));
+    }),
+  );
   const fileSystem = FileSystem.layerNoop({
     makeTempDirectoryScoped: () => Effect.succeed("/work"),
-    makeDirectory: (path) => Effect.sync(() => { directories.push(path); }),
+    makeDirectory: (path) =>
+      Effect.sync(() => {
+        directories.push(path);
+      }),
     writeFile: () => Effect.void,
   });
   const program = Effect.gen(function* () {
-    const fiber = yield* Effect.forkChild(Effect.exit(effunct(function* () {
-      yield* (yield* appExpoModules.AndroidUpgradeCheck).prove(request);
-    })()));
+    const fiber = yield* Effect.forkChild(
+      Effect.exit(
+        effunct(function* () {
+          yield* (yield* appExpoModules.AndroidUpgradeCheck).prove(request);
+        })(),
+      ),
+    );
     while (Option.isNone(Option.fromUndefinedOr(fiber.pollUnsafe()))) {
       yield* TestClock.adjust("1 minute");
       yield* Effect.yieldNow;
@@ -153,10 +170,7 @@ function proveOn(device: Device, request: AndroidUpgrade = upgrade) {
   return pipe(
     program,
     Effect.map((exit) => ({ exit, commands, downloads, environments, directories })),
-    Effect.provide(pipe(
-      AndroidUpgradeCheckImpl.Layer,
-      Layer.provide(Layer.mergeAll(processes, Layer.succeed(HttpClient.HttpClient, client), fileSystem)),
-    )),
+    Effect.provide(pipe(AndroidUpgradeCheckImpl.Layer, Layer.provide(Layer.mergeAll(processes, Layer.succeed(HttpClient.HttpClient, client), fileSystem)))),
     Effect.provide(TestClock.layer()),
   );
 }
@@ -169,12 +183,7 @@ describe("prove", () => {
     const { exit, commands, downloads } = yield* proveOn(GOOD_UPGRADE);
     expect(Exit.isSuccess(exit)).toBe(true);
     expect(downloads).toEqual([upgrade.installed.artifactUrl, upgrade.upgrade.artifactUrl]);
-    const launch = [
-      "logcat -b crash -c",
-      "shell monkey -p sh.jive.app -c android.intent.category.LAUNCHER 1",
-      "logcat -b crash -d",
-      "shell pidof sh.jive.app",
-    ];
+    const launch = ["logcat -b crash -c", "shell monkey -p sh.jive.app -c android.intent.category.LAUNCHER 1", "logcat -b crash -d", "shell pidof sh.jive.app"];
     expect(commands.filter((command) => command.startsWith("platform-tools/adb ")).map((command) => command.slice("platform-tools/adb ".length))).toEqual([
       "wait-for-device",
       "shell getprop sys.boot_completed",
@@ -196,7 +205,7 @@ describe("prove", () => {
   test("reads the new APK with aapt2, which reads the binary manifest, before installing the emulator", function* () {
     const { commands } = yield* proveOn(GOOD_UPGRADE);
     expect(commands.slice(0, 5)).toEqual([
-      "sh -c yes | \"/sdk/cmdline-tools/latest/bin/sdkmanager\" --licenses > /dev/null",
+      'sh -c yes | "/sdk/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null',
       `cmdline-tools/latest/bin/sdkmanager --install build-tools;${BUILD_TOOLS_VERSION}`,
       `build-tools/${BUILD_TOOLS_VERSION}/aapt2 dump badging /work/upgrade.apk`,
       `build-tools/${BUILD_TOOLS_VERSION}/aapt2 dump resources /work/upgrade.apk`,
@@ -236,12 +245,20 @@ describe("prove", () => {
   });
 
   const refusals: ReadonlyArray<{ readonly name: string; readonly device: Device; readonly failure: string }> = [
-    { name: "an install Android refuses", device: { ...GOOD_UPGRADE, refusesUpgrade: true }, failure: "could not install build new-build over build installed-build" },
+    {
+      name: "an install Android refuses",
+      device: { ...GOOD_UPGRADE, refusesUpgrade: true },
+      failure: "could not install build new-build over build installed-build",
+    },
     { name: "an upgrade that loses the app's data", device: { ...GOOD_UPGRADE, wipesDataOnUpgrade: true }, failure: "lost the app's data" },
     { name: "a new install in place of an upgrade", device: { ...GOOD_UPGRADE, reinstallsOnUpgrade: true }, failure: "installed as a new app, not an upgrade" },
     { name: "a crash after the upgrade", device: { ...GOOD_UPGRADE, crashesAfterUpgrade: true }, failure: "build new-build crashed after launch" },
     { name: "an app that stops after the upgrade", device: { ...GOOD_UPGRADE, diesAfterUpgrade: true }, failure: "build new-build was not running" },
-    { name: "an adb that can't ask whether the app runs", device: { ...GOOD_UPGRADE, goesOfflineAfterUpgrade: true }, failure: "The upgrade check could not see whether build new-build is running: adb: device offline" },
+    {
+      name: "an adb that can't ask whether the app runs",
+      device: { ...GOOD_UPGRADE, goesOfflineAfterUpgrade: true },
+      failure: "The upgrade check could not see whether build new-build is running: adb: device offline",
+    },
     { name: "an adb that can't become root", device: { ...GOOD_UPGRADE, adbUser: "2000" }, failure: "not root" },
   ];
   for (const { name, device, failure } of refusals) {

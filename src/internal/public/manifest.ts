@@ -35,7 +35,8 @@ const Hostname = Schema.NonEmptyString.check(
 );
 
 const EasEnvironment = Schema.Literals(["production", "preview", "development"]).annotate({
-  description: 'The EAS environment whose server-side variables EAS applies to this environment\'s deploys, builds and updates (https://docs.expo.dev/eas/environment-variables/). eas.json accepts only these three.',
+  description:
+    "The EAS environment whose server-side variables EAS applies to this environment's deploys, builds and updates (https://docs.expo.dev/eas/environment-variables/). eas.json accepts only these three.",
 });
 
 const PUBLIC_VARIABLE_NAME = /^EXPO_PUBLIC_[A-Z0-9_]+$/;
@@ -45,17 +46,18 @@ const PUBLIC_VARIABLE_NAME = /^EXPO_PUBLIC_[A-Z0-9_]+$/;
  * are checked here; the JSON Schema gets the same rule as `propertyNames` for the editor.
  */
 const Variables = Schema.Record(Schema.String, Schema.String)
-  .check(Schema.makeFilter(
-    (variables: Readonly<Record<string, string>>) => {
-      const rejected = Object.keys(variables).filter((name) => !PUBLIC_VARIABLE_NAME.test(name));
-      return rejected.length === 0
-        ? true
-        : `${rejected.map((name) => `"${name}"`).join(", ")}: only EXPO_PUBLIC_ variables are inlined into the app`;
-    },
-    { toJsonSchema: () => ({ propertyNames: { pattern: PUBLIC_VARIABLE_NAME.source } }) },
-  ))
+  .check(
+    Schema.makeFilter(
+      (variables: Readonly<Record<string, string>>) => {
+        const rejected = Object.keys(variables).filter((name) => !PUBLIC_VARIABLE_NAME.test(name));
+        return rejected.length === 0 ? true : `${rejected.map((name) => `"${name}"`).join(", ")}: only EXPO_PUBLIC_ variables are inlined into the app`;
+      },
+      { toJsonSchema: () => ({ propertyNames: { pattern: PUBLIC_VARIABLE_NAME.source } }) },
+    ),
+  )
   .annotate({
-    description: 'Variables Expo inlines into the app bundle for this environment, e.g. {"EXPO_PUBLIC_SERVER_URL": "https://api.example.com"}. Only EXPO_PUBLIC_ names are inlined, so others are rejected rather than silently dropped. They are readable by anyone who loads the app; never put a secret here.',
+    description:
+      'Variables Expo inlines into the app bundle for this environment, e.g. {"EXPO_PUBLIC_SERVER_URL": "https://api.example.com"}. Only EXPO_PUBLIC_ names are inlined, so others are rejected rather than silently dropped. They are readable by anyone who loads the app; never put a secret here.',
   });
 
 /**
@@ -90,10 +92,12 @@ export type NativePlatform = Schema.Schema.Type<typeof NativePlatform>;
 
 const NativeSchema = Schema.Struct({
   platforms: Schema.Array(NativePlatform).annotate({
-    description: 'Native apps to build and update for every environment, e.g. ["android"]. [] deploys the web app only. iOS needs an Apple Developer Program membership linked to the EAS project.',
+    description:
+      'Native apps to build and update for every environment, e.g. ["android"]. [] deploys the web app only. iOS needs an Apple Developer Program membership linked to the EAS project.',
   }),
   distribution: Schema.Literals(["internal", "store"]).annotate({
-    description: '"internal" builds installable straight from an EAS link (an APK on Android; ad hoc on iOS, limited to registered devices). "store" builds for Google Play and the App Store, which submitting to needs those accounts.',
+    description:
+      '"internal" builds installable straight from an EAS link (an APK on Android; ad hoc on iOS, limited to registered devices). "store" builds for Google Play and the App Store, which submitting to needs those accounts.',
   }),
 });
 export type NativeConfig = Schema.Schema.Type<typeof NativeSchema>;
@@ -102,11 +106,13 @@ export type NativeConfig = Schema.Schema.Type<typeof NativeSchema>;
 export const AppExpoSchema = Schema.Struct({
   web: Schema.Struct({
     subdomain: DnsLabel.check(Schema.isMinLength(3)).annotate({
-      description: 'The EAS Hosting preview subdomain name: production is served at https://<subdomain>.expo.app. EAS reserves it on the first deploy and it can never be reused, even after the project is deleted.',
+      description:
+        "The EAS Hosting preview subdomain name: production is served at https://<subdomain>.expo.app. EAS reserves it on the first deploy and it can never be reused, even after the project is deleted.",
     }),
   }),
   domain: Schema.OptionFromNullOr(Hostname).annotate({
-    description: 'The app\'s domain, e.g. "app.example.com", or null. The production deploy registers it on the EAS project (a paid-plan feature) and prints the DNS records it needs, which you create at your DNS provider. With native platforms on, the build also makes it the apps\' universal link (iOS) and App Link (Android) domain, and every web export serves the files that let the apps open its links and use its passkeys. null changes nothing: production stays at https://<subdomain>.expo.app.',
+    description:
+      "The app's domain, e.g. \"app.example.com\", or null. The production deploy registers it on the EAS project (a paid-plan feature) and prints the DNS records it needs, which you create at your DNS provider. With native platforms on, the build also makes it the apps' universal link (iOS) and App Link (Android) domain, and every web export serves the files that let the apps open its links and use its passkeys. null changes nothing: production stays at https://<subdomain>.expo.app.",
   }),
   native: NativeSchema,
   environments: Schema.Record(Schema.String, EnvironmentSchema).annotate({
@@ -134,7 +140,9 @@ export function crossFieldErrors(cicd: CicdConfig, appExpo: AppExpoConfig): Read
     if (!deployed.has(name)) errors.push(`jive.${ABSTRACT_KEY}.environments has "${name}", which no branch in cicd.deploy.branches deploys`);
   }
   if (!Option.exists(Option.fromUndefinedOr(cicd.requiredSecrets), (secrets) => secrets.includes(EXPO_TOKEN_SECRET))) {
-    errors.push(`cicd.requiredSecrets must include "${EXPO_TOKEN_SECRET}": every deploy runs EAS CLI, which authenticates with that access token (https://docs.expo.dev/accounts/programmatic-access/), and the pipeline only passes listed secrets to the hooks`);
+    errors.push(
+      `cicd.requiredSecrets must include "${EXPO_TOKEN_SECRET}": every deploy runs EAS CLI, which authenticates with that access token (https://docs.expo.dev/accounts/programmatic-access/), and the pipeline only passes listed secrets to the hooks`,
+    );
   }
   if (configured.has(PREVIEW_ENVIRONMENT)) {
     errors.push(`"${PREVIEW_ENVIRONMENT}" is the pull request environment; configure it under jive.${ABSTRACT_KEY}.preview`);
@@ -148,7 +156,8 @@ export function crossFieldErrors(cicd: CicdConfig, appExpo: AppExpoConfig): Read
 
   if (appExpo.native.platforms.length > 0) {
     for (const name of configured) {
-      if (!CHANNEL_PATTERN.test(nativeChannel(name))) errors.push(`"${name}" cannot name an EAS Update channel: in lowercase it must match ${CHANNEL_PATTERN.source}`);
+      if (!CHANNEL_PATTERN.test(nativeChannel(name)))
+        errors.push(`"${name}" cannot name an EAS Update channel: in lowercase it must match ${CHANNEL_PATTERN.source}`);
     }
     for (const [channel, names] of Map.groupBy(configured, nativeChannel)) {
       if (names.length > 1) errors.push(`${names.map((name) => `"${name}"`).join(", ")} would share the EAS Update channel "${channel}"`);
@@ -163,7 +172,7 @@ export function crossFieldErrors(cicd: CicdConfig, appExpo: AppExpoConfig): Read
   if (production.length === 0 && Option.isSome(appExpo.domain)) {
     errors.push(`jive.${ABSTRACT_KEY}.domain serves production, so one environment must have "web": "production"`);
   }
-  const aliased = targets.flatMap(({ name, web }) => web === "production" ? [] : [{ name, alias: web.alias }]);
+  const aliased = targets.flatMap(({ name, web }) => (web === "production" ? [] : [{ name, alias: web.alias }]));
   for (const [alias, sharing] of Map.groupBy(aliased, ({ alias }) => alias)) {
     if (sharing.length > 1) errors.push(`Alias "${alias}" is used by ${sharing.map(({ name }) => `"${name}"`).join(", ")}; each environment needs its own`);
   }

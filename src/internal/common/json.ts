@@ -14,10 +14,11 @@ interface Expected<S extends PlainSchema, E> {
 
 /** Decodes a value that came from outside, ignoring fields the schema doesn't name. */
 export function decodeValue<S extends PlainSchema, E>({ schema, wrongShape }: Expected<S, E>): (value: unknown) => Effect.Effect<S["Type"], E> {
-  return (value) => pipe(
-    Schema.decodeUnknownEffect(schema, { onExcessProperty: "ignore" })(value),
-    Effect.mapError((e) => wrongShape(formatSchemaError(e.issue))),
-  );
+  return (value) =>
+    pipe(
+      Schema.decodeUnknownEffect(schema, { onExcessProperty: "ignore" })(value),
+      Effect.mapError((e) => wrongShape(formatSchemaError(e.issue))),
+    );
 }
 
 /** Decodes a JSON text, telling text that is not JSON (with the parser's own reason) from JSON of another shape. */

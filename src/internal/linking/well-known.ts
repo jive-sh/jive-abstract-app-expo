@@ -14,12 +14,15 @@ export const ASSET_LINKS_PATH = ".well-known/assetlinks.json";
  * (https://docs.expo.dev/linking/ios-universal-links/).
  */
 export function renderAppleAppSiteAssociation(input: { readonly appleTeamId: string; readonly bundleIdentifier: string }): string {
-  return `${Formatter.formatJson({
-    applinks: {
-      apps: [],
-      details: [{ appID: `${input.appleTeamId}.${input.bundleIdentifier}`, paths: ["*"] }],
+  return `${Formatter.formatJson(
+    {
+      applinks: {
+        apps: [],
+        details: [{ appID: `${input.appleTeamId}.${input.bundleIdentifier}`, paths: ["*"] }],
+      },
     },
-  }, { space: 2 })}\n`;
+    { space: 2 },
+  )}\n`;
 }
 
 /**
@@ -29,12 +32,17 @@ export function renderAppleAppSiteAssociation(input: { readonly appleTeamId: str
  * Expo app signing in to one account.
  */
 export function renderAssetLinks(input: { readonly packageName: string; readonly sha256Fingerprints: ReadonlyArray<string> }): string {
-  return `${Formatter.formatJson([{
-    relation: ["delegate_permission/common.handle_all_urls", "delegate_permission/common.get_login_creds"],
-    target: {
-      namespace: "android_app",
-      package_name: input.packageName,
-      sha256_cert_fingerprints: input.sha256Fingerprints,
-    },
-  }], { space: 2 })}\n`;
+  return `${Formatter.formatJson(
+    [
+      {
+        relation: ["delegate_permission/common.handle_all_urls", "delegate_permission/common.get_login_creds"],
+        target: {
+          namespace: "android_app",
+          package_name: input.packageName,
+          sha256_cert_fingerprints: input.sha256Fingerprints,
+        },
+      },
+    ],
+    { space: 2 },
+  )}\n`;
 }

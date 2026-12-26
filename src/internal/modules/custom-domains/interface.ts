@@ -51,5 +51,8 @@ export interface ICustomDomains {
    * Makes `hostname` the project's custom domain: reads what is registered first and registers only when it is
    * missing, so every deploy can call it. Fails with a message naming the paid-plan requirement when EAS refuses.
    */
-  ensure(input: { readonly projectId: string; readonly hostname: string }): EffectGen<{ readonly change: CustomDomainChange; readonly domain: CustomDomain }, string>;
+  ensure(input: {
+    readonly projectId: string;
+    readonly hostname: string;
+  }): EffectGen<{ readonly change: CustomDomainChange; readonly domain: CustomDomain }, string>;
 }

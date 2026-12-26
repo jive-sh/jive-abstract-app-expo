@@ -23,19 +23,19 @@ const resources = [
   "Package name=sh.jive.app id=7f",
   "  type anim id=01 entryCount=31",
   "    resource 0x7f0f0060 string/default_error_msg",
-  "      () \"Unknown error\"",
-  "      (ca) \"Error desconegut\"",
-  "      (da) \"Ukendt fejl\"",
-  "      (es-rUS) \"Error desconocido\"",
-  "      (pt-rPT) \"Erro desconhecido.\"",
-  "      (en-rAU) \"Unknown error\"",
-  "      (zh-rTW) \"不明的錯誤\"",
+  '      () "Unknown error"',
+  '      (ca) "Error desconegut"',
+  '      (da) "Ukendt fejl"',
+  '      (es-rUS) "Error desconocido"',
+  '      (pt-rPT) "Erro desconhecido."',
+  '      (en-rAU) "Unknown error"',
+  '      (zh-rTW) "不明的錯誤"',
   "    resource 0x7f0f0061 string/expo_notifications_fallback_channel_name",
-  "      () \"Miscellaneous\"",
+  '      () "Miscellaneous"',
   "    resource 0x7f0f0062 string/expo_runtime_version",
-  "      () \"0.8.0\"",
+  '      () "0.8.0"',
   "    resource 0x7f0f0063 string/expo_splash_screen_resize_mode",
-  "      () \"contain\"",
+  '      () "contain"',
 ].join("\n");
 
 test("reads the application id and version code from aapt2's package line", () => {
@@ -60,11 +60,16 @@ test("an APK without the resource, or with one whose name only begins the same, 
 
 /** Shaped like the dump above, for orders of configurations this build doesn't have. */
 test("the default value is found after translated ones", () => {
-  const translated = ["    resource 0x7f0f0062 string/expo_runtime_version", "      (fr) \"1.0.0\"", "      () \"0.9.0\""].join("\n");
+  const translated = ["    resource 0x7f0f0062 string/expo_runtime_version", '      (fr) "1.0.0"', '      () "0.9.0"'].join("\n");
   expect(defaultStringResourceOf({ resources: translated, name: "expo_runtime_version" })).toEqual(Option.some("0.9.0"));
 });
 
 test("a string with only translated values has no default value, and never borrows the next resource's", () => {
-  const translatedOnly = ["    resource 0x7f0f0062 string/expo_runtime_version", "      (fr) \"1.0.0\"", "    resource 0x7f0f0063 string/expo_splash_screen_resize_mode", "      () \"contain\""].join("\n");
+  const translatedOnly = [
+    "    resource 0x7f0f0062 string/expo_runtime_version",
+    '      (fr) "1.0.0"',
+    "    resource 0x7f0f0063 string/expo_splash_screen_resize_mode",
+    '      () "contain"',
+  ].join("\n");
   expect(defaultStringResourceOf({ resources: translatedOnly, name: "expo_runtime_version" })).toEqual(Option.none());
 });

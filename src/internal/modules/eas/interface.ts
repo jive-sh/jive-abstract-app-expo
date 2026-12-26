@@ -41,11 +41,7 @@ export interface IEas {
     readonly runtimeVersion: string;
   }): EffectGen<Option.Option<NativeBuild>, string>;
   /** Queues a binary build on EAS and returns without waiting for it. */
-  startBuild(input: {
-    readonly platform: NativePlatform;
-    readonly profile: string;
-    readonly message: string;
-  }): EffectGen<NativeBuild, string>;
+  startBuild(input: { readonly platform: NativePlatform; readonly profile: string; readonly message: string }): EffectGen<NativeBuild, string>;
   /**
    * Waits until build `buildId` has finished and returns it with its binary's download link; fails when it errors,
    * is cancelled, or is still unfinished after two hours.

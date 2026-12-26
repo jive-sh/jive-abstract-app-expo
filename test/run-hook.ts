@@ -55,14 +55,16 @@ export interface HookRun {
 /** The text of every file under a folder, by path, in path order. */
 function filesUnder(folder: string): Readonly<Record<string, string>> {
   if (!existsSync(folder)) return {};
-  return Object.fromEntries(pipe(
-    readdirSync(folder, { recursive: true, withFileTypes: true }),
-    Arr.filter((entry) => entry.isFile()),
-    Arr.map((entry) => relative(folder, join(entry.parentPath, entry.name))),
-    Arr.filter((path) => !path.startsWith("node_modules/")),
-    Arr.sort(Order.String),
-    Arr.map((path) => [path, readFileSync(join(folder, path), "utf8")]),
-  ));
+  return Object.fromEntries(
+    pipe(
+      readdirSync(folder, { recursive: true, withFileTypes: true }),
+      Arr.filter((entry) => entry.isFile()),
+      Arr.map((entry) => relative(folder, join(entry.parentPath, entry.name))),
+      Arr.filter((path) => !path.startsWith("node_modules/")),
+      Arr.sort(Order.String),
+      Arr.map((path) => [path, readFileSync(join(folder, path), "utf8")]),
+    ),
+  );
 }
 
 /** Each run is several processes, and Bun starts 20 concurrent tests at once: more than a small runner has memory for. */
@@ -77,11 +79,12 @@ async function runAndCheck(input: HookInput, check: (run: HookRun) => void): Pro
   const packageDir = join(root, "package");
   const temporary = join(root, "tmp");
   // Paths and times that differ on every run, by names that don't.
-  const stable = (text: string) => text
-    .replace(new RegExp(`${temporary}/[^/\\s"]+`, "g"), "<temporary>")
-    .replaceAll(packageDir, "<package>")
-    .replaceAll(root, ROOT)
-    .replace(/\b\d+ s\b/g, "<n> s");
+  const stable = (text: string) =>
+    text
+      .replace(new RegExp(`${temporary}/[^/\\s"]+`, "g"), "<temporary>")
+      .replaceAll(packageDir, "<package>")
+      .replaceAll(root, ROOT)
+      .replace(/\b\d+ s\b/g, "<n> s");
 
   const calls: Array<string> = [];
   const server = Bun.serve({
@@ -98,26 +101,32 @@ async function runAndCheck(input: HookInput, check: (run: HookRun) => void): Pro
         const place = cwd === packageDir ? "" : ` in ${cwd}`;
         const uploads = commandLine.startsWith("eas deploy ")
           ? pipe(
-            Arr.findFirstIndex(argv, (argument) => argument === "--export-dir"),
-            Option.flatMap((flag) => Arr.get(argv, flag + 1)),
-            Option.match({ onNone: () => " uploads no export", onSome: (folder) => ` uploads ${JSON.stringify(filesUnder(join(cwd, folder)))}` }),
-          )
+              Arr.findFirstIndex(argv, (argument) => argument === "--export-dir"),
+              Option.flatMap((flag) => Arr.get(argv, flag + 1)),
+              Option.match({ onNone: () => " uploads no export", onSome: (folder) => ` uploads ${JSON.stringify(filesUnder(join(cwd, folder)))}` }),
+            )
           : "";
         calls.push(stable(`${JSON.stringify(argv)}${place} ${JSON.stringify(variables)}${uploads}`));
         if (input.keepsRunning.some((matching) => commandLine.includes(matching))) return new Promise<Response>(() => {});
-        const result = Option.match(Arr.findFirst(input.commands, ({ matching }) => commandLine.includes(matching)), {
-          onNone: () => ({ exitCode: 0, stdout: "", stderr: "" }),
-          onSome: (command) => command.result,
-        });
+        const result = Option.match(
+          Arr.findFirst(input.commands, ({ matching }) => commandLine.includes(matching)),
+          {
+            onNone: () => ({ exitCode: 0, stdout: "", stderr: "" }),
+            onSome: (command) => command.result,
+          },
+        );
         return new Response(Schema.encodeSync(CommandResult)(result));
       }
       const authorization = Option.getOrElse(Option.fromNullOr(request.headers.get("authorization")), () => "no authorization");
       const asked = [`${request.method} ${address.searchParams.getAll("url").join()} (${authorization})`, ...(text === "" ? [] : [text])].join(" ");
       calls.push(stable(asked));
-      const { status, contentType, body } = Option.match(Arr.findFirst(input.replies, ({ matching }) => asked.includes(matching)), {
-        onNone: () => ({ status: 500, contentType: "text/plain", body: `the test has no answer to ${asked}` }),
-        onSome: ({ reply }) => reply,
-      });
+      const { status, contentType, body } = Option.match(
+        Arr.findFirst(input.replies, ({ matching }) => asked.includes(matching)),
+        {
+          onNone: () => ({ status: 500, contentType: "text/plain", body: `the test has no answer to ${asked}` }),
+          onSome: ({ reply }) => reply,
+        },
+      );
       return new Response(body, { status, headers: { "content-type": contentType } });
     },
   });

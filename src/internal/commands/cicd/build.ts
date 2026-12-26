@@ -19,7 +19,9 @@ export const build = makeCicdCommand(
     const maybeLinking = nativeLinkingConfig(config);
     yield* expo.writeGeneratedConfig(Option.map(maybeLinking, renderAppConfig));
     if (Option.isSome(maybeLinking)) {
-      yield* Effect.log(`Wrote ${GENERATED_APP_CONFIG_FILE}, which makes ${Option.getOrThrow(config.domain)} the universal link and App Link domain of: ${config.native.platforms.join(", ")}`);
+      yield* Effect.log(
+        `Wrote ${GENERATED_APP_CONFIG_FILE}, which makes ${Option.getOrThrow(config.domain)} the universal link and App Link domain of: ${config.native.platforms.join(", ")}`,
+      );
     }
 
     const appConfig = yield* expo.readAppConfig();

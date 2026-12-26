@@ -46,11 +46,12 @@ const ok = (stdout: string): ProcessResult => ({ exitCode: 0, stdout, stderr: ""
 const argsOf = (calls: ReadonlyArray<ProcessInput>) => calls.map(({ args }) => args);
 
 /** The recorded builds with some of their fields replaced. */
-const recordedBuilds = (change: object) => pipe(
-  Effect.promise(() => recorded("build-list-in-progress.json")),
-  Effect.flatMap(Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Array(Schema.Record(Schema.String, Schema.Unknown))))),
-  Effect.map(Arr.map((build) => ({ ...build, ...change }))),
-);
+const recordedBuilds = (change: object) =>
+  pipe(
+    Effect.promise(() => recorded("build-list-in-progress.json")),
+    Effect.flatMap(Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Array(Schema.Record(Schema.String, Schema.Unknown))))),
+    Effect.map(Arr.map((build) => ({ ...build, ...change }))),
+  );
 
 const stagingDeploy = {
   exportDir: "dist/web/Staging",
@@ -63,8 +64,19 @@ const stagingDeploy = {
 afterAll(replaceVariable({ name: "EXPO_TOKEN", value: "test-token" }));
 
 const STAGING_DEPLOY_ARGS = [
-  "deploy", "--export-dir", "dist/web/Staging", "--dev-domain", "jive-abstract-app-expo-fixture",
-  "--environment", "preview", "--id", "repro-alias-1", "--alias", "staging", "--json", "--non-interactive",
+  "deploy",
+  "--export-dir",
+  "dist/web/Staging",
+  "--dev-domain",
+  "jive-abstract-app-expo-fixture",
+  "--environment",
+  "preview",
+  "--id",
+  "repro-alias-1",
+  "--alias",
+  "staging",
+  "--json",
+  "--non-interactive",
 ];
 
 describe("deployWeb", () => {
@@ -95,17 +107,21 @@ describe("deployWeb", () => {
   });
 
   test("fails with EAS's message on any other error", function* () {
-    const result = yield* Effect.result(withEas([{ exitCode: 1, stdout: "", stderr: "Entity not authorized" }], function* () {
-      return yield* (yield* appExpoModules.Eas).deployWeb(stagingDeploy);
-    }));
+    const result = yield* Effect.result(
+      withEas([{ exitCode: 1, stdout: "", stderr: "Entity not authorized" }], function* () {
+        return yield* (yield* appExpoModules.Eas).deployWeb(stagingDeploy);
+      }),
+    );
     expect(failureOf(result)).toContain("Entity not authorized");
   });
 
   test("fails when EAS reports no alias for a deployment that asked for one", function* () {
     for (const aliases of ["", ', "aliases": []']) {
-      const result = yield* Effect.result(withEas([ok(`{ "identifier": "d", "url": "https://d.expo.app"${aliases} }`)], function* () {
-        return yield* (yield* appExpoModules.Eas).deployWeb(stagingDeploy);
-      }));
+      const result = yield* Effect.result(
+        withEas([ok(`{ "identifier": "d", "url": "https://d.expo.app"${aliases} }`)], function* () {
+          return yield* (yield* appExpoModules.Eas).deployWeb(stagingDeploy);
+        }),
+      );
       expect(failureOf(result)).toContain("EAS did not report the URL for its Alias promotion");
     }
   });
@@ -119,10 +135,9 @@ describe("findBuild", () => {
   test("finds a build still in progress, so no second one is started", function* () {
     const { value, calls } = yield* withEas([ok(yield* Effect.promise(() => recorded("build-list-in-progress.json")))], find);
     expect(value).toEqual(Option.some({ id: "41ff85c5-10d3-4adc-93a8-bfed79e7e629", status: "IN_PROGRESS", artifactUrl: Option.none() }));
-    expect(argsOf(calls)).toEqual([[
-      "build:list", "--platform", "android", "--build-profile", "staging", "--runtime-version", "1.0.0",
-      "--limit", "10", "--json", "--non-interactive",
-    ]]);
+    expect(argsOf(calls)).toEqual([
+      ["build:list", "--platform", "android", "--build-profile", "staging", "--runtime-version", "1.0.0", "--limit", "10", "--json", "--non-interactive"],
+    ]);
   });
 
   test("finds nothing when the only builds failed or were cancelled", function* () {
@@ -133,7 +148,9 @@ describe("findBuild", () => {
 
   test("passes over a failed build for an older one that can be used", function* () {
     const builds = '[{ "id": "failed", "status": "ERRORED" }, { "id": "usable", "status": "FINISHED", "artifacts": { "buildUrl": "https://expo.dev/a.apk" } }]';
-    expect((yield* withEas([ok(builds)], find)).value).toEqual(Option.some({ id: "usable", status: "FINISHED", artifactUrl: Option.some("https://expo.dev/a.apk") }));
+    expect((yield* withEas([ok(builds)], find)).value).toEqual(
+      Option.some({ id: "usable", status: "FINISHED", artifactUrl: Option.some("https://expo.dev/a.apk") }),
+    );
   });
 });
 
@@ -141,12 +158,21 @@ describe("waitForBuild", () => {
   const wait = function* () {
     return yield* (yield* appExpoModules.Eas).waitForBuild({ buildId: "41ff85c5-10d3-4adc-93a8-bfed79e7e629" });
   };
-  const viewed = (change: object) => pipe(recordedBuilds(change), Effect.flatMap((builds) => Effect.fromOption(Arr.head(builds))), Effect.map((build) => ok(JSON.stringify(build))));
+  const viewed = (change: object) =>
+    pipe(
+      recordedBuilds(change),
+      Effect.flatMap((builds) => Effect.fromOption(Arr.head(builds))),
+      Effect.map((build) => ok(JSON.stringify(build))),
+    );
 
   test("returns a finished build with its binary's download link", function* () {
     const finished = yield* viewed({ status: "FINISHED", artifacts: { buildUrl: "https://expo.dev/artifacts/eas/abc.apk" } });
     const { value, calls } = yield* withEas([finished], wait);
-    expect(value).toEqual({ id: "41ff85c5-10d3-4adc-93a8-bfed79e7e629", status: "FINISHED", artifactUrl: Option.some("https://expo.dev/artifacts/eas/abc.apk") });
+    expect(value).toEqual({
+      id: "41ff85c5-10d3-4adc-93a8-bfed79e7e629",
+      status: "FINISHED",
+      artifactUrl: Option.some("https://expo.dev/artifacts/eas/abc.apk"),
+    });
     expect(argsOf(calls)).toEqual([["build:view", "41ff85c5-10d3-4adc-93a8-bfed79e7e629", "--json"]]);
   });
 
@@ -189,9 +215,22 @@ test("an update bundles into its own folder, so it cannot delete the web exports
       variables: { EXPO_PUBLIC_ENVIRONMENT_LABEL: "Staging" },
     });
   });
-  expect(argsOf(calls)).toEqual([[
-    "update", "--platform", "android", "--channel", "staging", "--environment", "preview", "--message", "main@abc",
-    "--input-dir", UPDATE_EXPORT_DIR, "--json", "--non-interactive",
-  ]]);
+  expect(argsOf(calls)).toEqual([
+    [
+      "update",
+      "--platform",
+      "android",
+      "--channel",
+      "staging",
+      "--environment",
+      "preview",
+      "--message",
+      "main@abc",
+      "--input-dir",
+      UPDATE_EXPORT_DIR,
+      "--json",
+      "--non-interactive",
+    ],
+  ]);
   expect(calls.map(({ env }) => env)).toEqual([{ EXPO_PUBLIC_ENVIRONMENT_LABEL: "Staging" }]);
 });

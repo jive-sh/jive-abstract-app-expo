@@ -44,18 +44,27 @@ const WorkerCustomDomain = Schema.Struct({
   dnsRecord: DnsRecordJson,
   verificationRecord: Schema.OptionFromNullOr(DnsRecordJson),
   dcvDelegationRecord: Schema.OptionFromNullOr(DnsRecordJson),
-  setup: Schema.OptionFromNullOr(Schema.Struct({
-    status: Schema.String,
-    verificationStatus: Schema.OptionFromNullOr(Schema.String),
-    sslStatus: Schema.OptionFromNullOr(Schema.String),
-    verificationErrors: Schema.OptionFromNullOr(Schema.Array(Schema.String)),
-    sslErrors: Schema.OptionFromNullOr(Schema.Array(Schema.String)),
-  })),
+  setup: Schema.OptionFromNullOr(
+    Schema.Struct({
+      status: Schema.String,
+      verificationStatus: Schema.OptionFromNullOr(Schema.String),
+      sslStatus: Schema.OptionFromNullOr(Schema.String),
+      verificationErrors: Schema.OptionFromNullOr(Schema.Array(Schema.String)),
+      sslErrors: Schema.OptionFromNullOr(Schema.Array(Schema.String)),
+    }),
+  ),
 });
 
 function toCustomDomain(domain: Schema.Schema.Type<typeof WorkerCustomDomain>): CustomDomain {
-  const record = (purpose: DnsRecord["purpose"]) => ({ dnsName, dnsType, dnsContent, isConfigured }: Schema.Schema.Type<typeof DnsRecordJson>): DnsRecord =>
-    ({ purpose, type: dnsType, name: dnsName, content: dnsContent, isConfigured });
+  const record =
+    (purpose: DnsRecord["purpose"]) =>
+    ({ dnsName, dnsType, dnsContent, isConfigured }: Schema.Schema.Type<typeof DnsRecordJson>): DnsRecord => ({
+      purpose,
+      type: dnsType,
+      name: dnsName,
+      content: dnsContent,
+      isConfigured,
+    });
   return {
     id: domain.id,
     hostname: domain.hostname,
@@ -74,7 +83,13 @@ function toCustomDomain(domain: Schema.Schema.Type<typeof WorkerCustomDomain>): 
 }
 
 export class CustomDomainsImpl extends implementing(appExpoModules.CustomDomains).uses(appExpoModules.ExpoApi) implements ICustomDomains {
-  *ensure({ projectId, hostname }: { readonly projectId: string; readonly hostname: string }): EffectGen<{ readonly change: CustomDomainChange; readonly domain: CustomDomain }, string> {
+  *ensure({
+    projectId,
+    hostname,
+  }: {
+    readonly projectId: string;
+    readonly hostname: string;
+  }): EffectGen<{ readonly change: CustomDomainChange; readonly domain: CustomDomain }, string> {
     const maybeExisting = yield* this.find(projectId);
     if (Option.isSome(maybeExisting) && maybeExisting.value.hostname.toLowerCase() === hostname) {
       return { change: CustomDomainChange.Refreshed(), domain: yield* this.refresh(maybeExisting.value.id) };
@@ -108,11 +123,13 @@ export class CustomDomainsImpl extends implementing(appExpoModules.CustomDomains
         variables: { appId: projectId, hostname },
         data: Schema.Struct({ customDomain: Schema.Struct({ registerCustomDomain: WorkerCustomDomain }) }),
       }),
-      Effect.catchTag("ExpoApiRejected", (e) => Effect.fail(
-        `EAS refused to register ${hostname} as the custom domain of project ${projectId}: ${e.errors.map(({ message }) => message).join("; ")}. `
-        + "Custom domains need a paid EAS plan on the account that owns the project (https://expo.dev/pricing), "
-        + "and the EXPO_TOKEN's role must be allowed to change the project's hosting settings.",
-      )),
+      Effect.catchTag("ExpoApiRejected", (e) =>
+        Effect.fail(
+          `EAS refused to register ${hostname} as the custom domain of project ${projectId}: ${e.errors.map(({ message }) => message).join("; ")}. ` +
+            "Custom domains need a paid EAS plan on the account that owns the project (https://expo.dev/pricing), " +
+            "and the EXPO_TOKEN's role must be allowed to change the project's hosting settings.",
+        ),
+      ),
       Effect.mapError((e) => (typeof e === "string" ? e : `Cannot register ${hostname}. ${e.description}`)),
     );
     return toCustomDomain(data.customDomain.registerCustomDomain);
@@ -150,6 +167,8 @@ export class CustomDomainsImpl extends implementing(appExpoModules.CustomDomains
     readonly data: S;
   }): Effect.Effect<S["Type"], ExpoApiError> {
     const api = this.dependencies.ExpoApi;
-    return Effect.gen(function* () { return yield* api.graphql(input); });
+    return Effect.gen(function* () {
+      return yield* api.graphql(input);
+    });
   }
 }

@@ -1,3 +1,5 @@
+import { Formatter } from "effect";
+
 /**
  * The files a domain serves so iOS and Android trust it to open the app: Apple's app site association and
  * Google's Digital Asset Links statement. Both live under `/.well-known/`, which `eas deploy` uploads like any
@@ -12,12 +14,12 @@ export const ASSET_LINKS_PATH = ".well-known/assetlinks.json";
  * (https://docs.expo.dev/linking/ios-universal-links/).
  */
 export function renderAppleAppSiteAssociation(input: { readonly appleTeamId: string; readonly bundleIdentifier: string }): string {
-  return `${JSON.stringify({
+  return `${Formatter.formatJson({
     applinks: {
       apps: [],
       details: [{ appID: `${input.appleTeamId}.${input.bundleIdentifier}`, paths: ["*"] }],
     },
-  }, null, 2)}\n`;
+  }, { space: 2 })}\n`;
 }
 
 /**
@@ -27,12 +29,12 @@ export function renderAppleAppSiteAssociation(input: { readonly appleTeamId: str
  * Expo app signing in to one account.
  */
 export function renderAssetLinks(input: { readonly packageName: string; readonly sha256Fingerprints: ReadonlyArray<string> }): string {
-  return `${JSON.stringify([{
+  return `${Formatter.formatJson([{
     relation: ["delegate_permission/common.handle_all_urls", "delegate_permission/common.get_login_creds"],
     target: {
       namespace: "android_app",
       package_name: input.packageName,
       sha256_cert_fingerprints: input.sha256Fingerprints,
     },
-  }], null, 2)}\n`;
+  }], { space: 2 })}\n`;
 }

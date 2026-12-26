@@ -9,9 +9,9 @@ export const deployPlan = makeDeployPlanCommand(
   "plan a deploy to the URL this environment's web app will be served at",
   function* ({ environment, context }) {
     const config = (yield* (yield* appExpoModules.Package).load()).jive[ABSTRACT_KEY];
-    const plan = planWebDeployment({ config, environment, context });
-    if (Option.isNone(plan)) return yield* Effect.fail(`"${environment}" is not an environment this package deploys`);
-    yield* Effect.log(`${environment} is served at ${plan.value.url}`);
-    return { deploy: true, url: plan.value.url } as const;
+    const maybePlan = planWebDeployment({ config, environment, context });
+    if (Option.isNone(maybePlan)) return yield* Effect.fail(`"${environment}" is not an environment this package deploys`);
+    yield* Effect.log(`${environment} is served at ${maybePlan.value.url}`);
+    return { deploy: true, url: maybePlan.value.url } as const;
   },
 );

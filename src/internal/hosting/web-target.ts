@@ -1,4 +1,4 @@
-import { Data, Option } from "effect";
+import { Array as Arr, Data, Option, Record } from "effect";
 import type { PipelineContext } from "jive-abstract-library";
 import { PREVIEW_ENVIRONMENT, type AppExpoConfig } from "../public/manifest";
 
@@ -88,17 +88,13 @@ export function planWebDeployment(input: {
     return Option.some({ id: previewId, promotion: Promotion.None(), url: deploymentUrl(subdomain, previewId) });
   }
 
-  const configured = config.environments[environment];
-  if (configured === undefined) return Option.none();
-  if (configured.web === "production") {
-    return Option.some({
+  return Option.map(Record.get(config.environments, environment), ({ web }) => web === "production"
+    ? {
       id: id("production"),
       promotion: Promotion.Production(),
       url: Option.isSome(domain) ? `https://${domain.value}/` : productionExpoAppUrl(subdomain),
-    });
-  }
-  const { alias } = configured.web;
-  return Option.some({ id: id(`alias-${alias}`), promotion: Promotion.Alias({ alias }), url: expoAppUrl(`${subdomain}--${alias}`) });
+    }
+    : { id: id(`alias-${web.alias}`), promotion: Promotion.Alias({ alias: web.alias }), url: expoAppUrl(`${subdomain}--${web.alias}`) });
 }
 
 export interface EnvironmentSettings {
@@ -116,5 +112,5 @@ export function deployableEnvironments(config: AppExpoConfig): ReadonlyArray<{ r
 
 /** The variables and EAS environment one environment builds with, or None for one this package lacks. */
 export function environmentSettings(config: AppExpoConfig, environment: string): Option.Option<EnvironmentSettings> {
-  return Option.fromNullishOr(deployableEnvironments(config).find(({ name }) => name === environment)?.settings);
+  return Option.map(Arr.findFirst(deployableEnvironments(config), ({ name }) => name === environment), ({ settings }) => settings);
 }

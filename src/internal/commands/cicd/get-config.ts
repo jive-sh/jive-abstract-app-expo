@@ -8,6 +8,6 @@ export const getConfig = makeCicdCommand(
   "print this package's validated jive config as JSON for the pipeline's context job",
   function* () {
     const { jive } = yield* (yield* appExpoModules.Package).load();
-    process.stdout.write(`${JSON.stringify(Schema.encodeUnknownSync(JivePackageConfig)(jive))}\n`);
+    process.stdout.write(`${Schema.encodeSync(Schema.fromJsonString(JivePackageConfig))(jive)}\n`);
   },
 );

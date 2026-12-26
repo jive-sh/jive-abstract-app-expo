@@ -52,7 +52,10 @@ export class ProcessImpl extends implementing(appExpoModules.Process).uses(Child
       Effect.mapError((e) => `Cannot start ${describe(input)}: ${e.message}`),
     );
     // The emulator prints why it can't start (an unknown AVD, no KVM) on stdout; this process's stdout isn't the log.
-    yield* Effect.forkScoped(Effect.ignore(forwardToStderr(handle.stdout)));
+    yield* Effect.forkScoped(pipe(
+      forwardToStderr(handle.stdout),
+      Effect.catch((e) => Effect.logWarning(`Lost the output of ${describe(input)}: ${e.message}`)),
+    ));
     return {
       exitCode: pipe(handle.exitCode, Effect.map(Number), Effect.mapError((e) => `Lost track of ${describe(input)}: ${e.message}`)),
     };

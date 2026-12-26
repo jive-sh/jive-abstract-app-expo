@@ -10,7 +10,14 @@ EAS Hosting on every push to `main`.
 bun install
 bun run start      # Expo's dev server: press w for the web app, or scan the QR code with Expo Go
 bun run dev        # keeps package.schema.json current, so your editor checks the jive block
+bun run jive:cicd:audit   # after a build: the type check, tests, lint and format check the pipeline runs
 ```
+
+The audit refuses `null` and `undefined`: a value that may be absent is an [Effect](https://effect.website)
+`Option`, as `src/App.tsx` reads the phone's light or dark setting.
+[What the audit needs](https://github.com/jive-sh/jive-abstract-app-expo#what-the-audit-needs) shows what to write for a
+component that draws nothing, a ref and an optional prop. Import Effect's modules by path (`effect/Option`), as Metro
+bundles all of Effect for an import from `effect`.
 
 ## Tamagui
 

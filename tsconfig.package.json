@@ -1,0 +1,16 @@
+// What an app built with this abstract type-checks with, on top of the tsconfig its own Expo version ships:
+// { "extends": ["expo/tsconfig.base", "jive-abstract-app-expo/tsconfig.package.json"] }. ${configDir} is the app's folder.
+{
+  "extends": "jive-abstract-library/tsconfig.json",
+  "compilerOptions": {
+    "lib": ["DOM", "ESNext"],
+    // Expo puts a variable's value into the app only where the code says process.env.EXPO_PUBLIC_NAME, and documents that
+    // process.env["EXPO_PUBLIC_NAME"], which this option asks for, isn't supported
+    // (https://docs.expo.dev/guides/environment-variables/).
+    "noPropertyAccessFromIndexSignature": false
+  },
+  // All of the app's TypeScript, wherever it is: index.ts and the config files beside it, native modules, config plugins, tests.
+  "include": ["${configDir}/**/*.ts", "${configDir}/**/*.tsx", "${configDir}/**/*.mts", "${configDir}/**/*.cts"],
+  // android and ios are the native projects Expo generates.
+  "exclude": ["${configDir}/node_modules", "${configDir}/dist", "${configDir}/android", "${configDir}/ios"]
+}

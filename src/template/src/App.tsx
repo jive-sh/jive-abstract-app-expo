@@ -1,3 +1,5 @@
+// By its own path: Metro bundles every module an import reaches, and "effect" itself reaches all of them.
+import * as Option from "effect/Option";
 import { StatusBar } from "expo-status-bar";
 import { useColorScheme } from "react-native";
 import { TamaguiProvider } from "tamagui";
@@ -9,7 +11,7 @@ import { HomeScreen } from "./HomeScreen";
  * (`userInterfaceStyle: "automatic"` in app.json lets the phone report it), and redrawn when that setting changes.
  */
 export default function App() {
-  const theme = useColorScheme() === "dark" ? "dark" : "light";
+  const theme = Option.contains(Option.fromNullOr(useColorScheme()), "dark") ? "dark" : "light";
   return (
     <TamaguiProvider config={tamaguiConfig} defaultTheme={theme}>
       <StatusBar style="auto" />

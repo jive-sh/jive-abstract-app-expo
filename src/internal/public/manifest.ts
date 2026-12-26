@@ -49,7 +49,7 @@ const Variables = Schema.Record(Schema.String, Schema.String)
     (variables: Readonly<Record<string, string>>) => {
       const rejected = Object.keys(variables).filter((name) => !PUBLIC_VARIABLE_NAME.test(name));
       return rejected.length === 0
-        ? undefined
+        ? true
         : `${rejected.map((name) => `"${name}"`).join(", ")}: only EXPO_PUBLIC_ variables are inlined into the app`;
     },
     { toJsonSchema: () => ({ propertyNames: { pattern: PUBLIC_VARIABLE_NAME.source } }) },
@@ -133,27 +133,24 @@ export function crossFieldErrors(cicd: CicdConfig, appExpo: AppExpoConfig): Read
   for (const name of configured) {
     if (!deployed.has(name)) errors.push(`jive.${ABSTRACT_KEY}.environments has "${name}", which no branch in cicd.deploy.branches deploys`);
   }
-  if (!(cicd.requiredSecrets ?? []).includes(EXPO_TOKEN_SECRET)) {
+  if (!Option.exists(Option.fromUndefinedOr(cicd.requiredSecrets), (secrets) => secrets.includes(EXPO_TOKEN_SECRET))) {
     errors.push(`cicd.requiredSecrets must include "${EXPO_TOKEN_SECRET}": every deploy runs EAS CLI, which authenticates with that access token (https://docs.expo.dev/accounts/programmatic-access/), and the pipeline only passes listed secrets to the hooks`);
   }
   if (configured.has(PREVIEW_ENVIRONMENT)) {
     errors.push(`"${PREVIEW_ENVIRONMENT}" is the pull request environment; configure it under jive.${ABSTRACT_KEY}.preview`);
   }
-  if (cicd.deploy.previews && appExpo.preview._tag === "None") {
+  if (cicd.deploy.previews && Option.isNone(appExpo.preview)) {
     errors.push(`cicd.deploy.previews is true, so jive.${ABSTRACT_KEY}.preview must be set`);
   }
-  if (!cicd.deploy.previews && appExpo.preview._tag === "Some") {
+  if (!cicd.deploy.previews && Option.isSome(appExpo.preview)) {
     errors.push(`cicd.deploy.previews is false, so jive.${ABSTRACT_KEY}.preview must be null`);
   }
 
   if (appExpo.native.platforms.length > 0) {
-    const byChannel = new Map<string, Array<string>>();
     for (const name of configured) {
-      const channel = nativeChannel(name);
-      if (!CHANNEL_PATTERN.test(channel)) errors.push(`"${name}" cannot name an EAS Update channel: in lowercase it must match ${CHANNEL_PATTERN.source}`);
-      byChannel.set(channel, [...(byChannel.get(channel) ?? []), name]);
+      if (!CHANNEL_PATTERN.test(nativeChannel(name))) errors.push(`"${name}" cannot name an EAS Update channel: in lowercase it must match ${CHANNEL_PATTERN.source}`);
     }
-    for (const [channel, names] of byChannel) {
+    for (const [channel, names] of Map.groupBy(configured, nativeChannel)) {
       if (names.length > 1) errors.push(`${names.map((name) => `"${name}"`).join(", ")} would share the EAS Update channel "${channel}"`);
     }
   }
@@ -166,12 +163,9 @@ export function crossFieldErrors(cicd: CicdConfig, appExpo: AppExpoConfig): Read
   if (production.length === 0 && Option.isSome(appExpo.domain)) {
     errors.push(`jive.${ABSTRACT_KEY}.domain serves production, so one environment must have "web": "production"`);
   }
-  const byAlias = new Map<string, Array<string>>();
-  for (const { name, web } of targets) {
-    if (web !== "production") byAlias.set(web.alias, [...(byAlias.get(web.alias) ?? []), name]);
-  }
-  for (const [alias, names] of byAlias) {
-    if (names.length > 1) errors.push(`Alias "${alias}" is used by ${names.map((name) => `"${name}"`).join(", ")}; each environment needs its own`);
+  const aliased = targets.flatMap(({ name, web }) => web === "production" ? [] : [{ name, alias: web.alias }]);
+  for (const [alias, sharing] of Map.groupBy(aliased, ({ alias }) => alias)) {
+    if (sharing.length > 1) errors.push(`Alias "${alias}" is used by ${sharing.map(({ name }) => `"${name}"`).join(", ")}; each environment needs its own`);
   }
   return errors;
 }

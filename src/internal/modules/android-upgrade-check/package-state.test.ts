@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { Option } from "effect";
+import { Result } from "effect";
 import { crashesOf, installedPackageState, isAndroidPackageName } from "./package-state";
 
 test("accepts application ids as Android documents them, and nothing a shell would interpret", () => {
@@ -23,11 +23,13 @@ const dumpsys = [
 ].join("\n");
 
 test("reads the installed package's version code and first-install time from its own section", () => {
-  expect(installedPackageState(dumpsys)).toEqual(Option.some({ versionCode: "12", firstInstallTime: "2026-12-10 06:28:00" }));
+  expect(installedPackageState(dumpsys)).toEqual(Result.succeed({ versionCode: "12", firstInstallTime: "2026-12-10 06:28:00" }));
 });
 
-test("a package that isn't installed has no state", () => {
-  expect(installedPackageState("Unable to find package: sh.jive.app")).toEqual(Option.none());
+test("a package that isn't installed has no state, which is not the same as a record missing one of its values", () => {
+  expect(installedPackageState("Unable to find package: sh.jive.app")).toEqual(Result.fail("is not installed on the emulator"));
+  expect(installedPackageState("    versionCode=12 minSdk=24")).toEqual(Result.fail("has an install record without a first-install time"));
+  expect(installedPackageState("    firstInstallTime=2026-12-10 06:28:00")).toEqual(Result.fail("has an install record without a version code"));
 });
 
 const crashLog = [
@@ -40,9 +42,7 @@ const crashLog = [
 ].join("\n");
 
 test("keeps only the crash reports of the app's own process", () => {
-  const crashes = crashesOf({ crashLog, packageName: "sh.jive.app" });
-  expect(crashes).toHaveLength(1);
-  expect(crashes[0]).toContain("UnsatisfiedLinkError");
+  expect(crashesOf({ crashLog, packageName: "sh.jive.app" })).toEqual([expect.stringContaining("UnsatisfiedLinkError")]);
   expect(crashesOf({ crashLog, packageName: "sh.jive.ap" })).toEqual([]);
   expect(crashesOf({ crashLog: "--------- beginning of crash\n", packageName: "sh.jive.app" })).toEqual([]);
 });

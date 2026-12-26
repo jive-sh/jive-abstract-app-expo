@@ -1,8 +1,9 @@
-import { afterAll, beforeAll, describe, expect, test as buntest } from "bun:test";
+import { afterAll, describe, expect, test as buntest } from "bun:test";
 import { Effect, Exit, Fiber, FileSystem, Layer, Option, pipe } from "effect";
 import { HttpClient, HttpClientResponse } from "effect/http";
 import { TestClock } from "effect/testing";
 import { effunct, type EffectGen } from "effective-modules";
+import { effectTests, replaceVariable } from "../../common/test-support.test";
 import { appExpoModules } from "../index";
 import { ProcessImpl } from "../process/impl";
 import type { ProcessInput, ProcessResult } from "../process/interface";
@@ -15,11 +16,10 @@ import type { AndroidUpgrade } from "./interface";
  * emulator, an SDK or a download. A test clock stands in for the boot wait and the launch settling time.
  */
 
-function test(name: string, body: () => EffectGen<void, any, never>) {
-  buntest(name, async () => { await Effect.runPromise(effunct(body)()); });
-}
+const test = effectTests(buntest);
 
 const ANDROID_HOME = "/sdk";
+afterAll(replaceVariable({ name: "ANDROID_HOME", value: ANDROID_HOME }));
 const adb = `${ANDROID_HOME}/platform-tools/adb`;
 const aapt2 = `${ANDROID_HOME}/build-tools/${BUILD_TOOLS_VERSION}/aapt2`;
 
@@ -29,20 +29,36 @@ const upgrade: AndroidUpgrade = {
   upgrade: { buildId: "new-build", artifactUrl: "https://expo.dev/artifacts/eas/new-build.apk", runtimeVersion: "0.9.0" },
 };
 
-/** How the fake device behaves where a real upgrade could fail; each field left out behaves like a good upgrade. */
+/** How the fake device behaves where a real upgrade could fail. */
 interface Device {
-  readonly apkRuntime?: string;
-  readonly apkPackage?: string;
-  readonly apkVersionCode?: string;
-  readonly refusesUpgrade?: boolean;
-  readonly wipesDataOnUpgrade?: boolean;
-  readonly reinstallsOnUpgrade?: boolean;
-  readonly crashesAfterUpgrade?: boolean;
-  readonly diesAfterUpgrade?: boolean;
-  readonly adbUser?: string;
+  readonly apkRuntime: string;
+  readonly apkPackage: string;
+  readonly apkVersionCode: string;
+  readonly refusesUpgrade: boolean;
+  readonly wipesDataOnUpgrade: boolean;
+  readonly reinstallsOnUpgrade: boolean;
+  readonly crashesAfterUpgrade: boolean;
+  readonly diesAfterUpgrade: boolean;
+  /** adb loses the device after the upgrade's launch, so it can't ask whether the app is running. */
+  readonly goesOfflineAfterUpgrade: boolean;
+  readonly adbUser: string;
   /** The emulator exits with this code at once, as it does for an AVD it can't find, and never boots. */
-  readonly emulatorExitCode?: number;
+  readonly maybeEmulatorExitCode: Option.Option<number>;
 }
+
+const GOOD_UPGRADE: Device = {
+  apkRuntime: "0.9.0",
+  apkPackage: "sh.jive.app",
+  apkVersionCode: "13",
+  refusesUpgrade: false,
+  wipesDataOnUpgrade: false,
+  reinstallsOnUpgrade: false,
+  crashesAfterUpgrade: false,
+  diesAfterUpgrade: false,
+  goesOfflineAfterUpgrade: false,
+  adbUser: "0",
+  maybeEmulatorExitCode: Option.none(),
+};
 
 function proveOn(device: Device, request: AndroidUpgrade = upgrade) {
   const commands: Array<string> = [];
@@ -50,46 +66,48 @@ function proveOn(device: Device, request: AndroidUpgrade = upgrade) {
   const environments: Array<{ readonly command: string; readonly env: Readonly<Record<string, string>> }> = [];
   const directories: Array<string> = [];
   const downloads: Array<string> = [];
-  const state = { installed: "none" as "none" | "old" | "new", versionCode: "0", firstInstallTime: "", marker: "" };
+  const state: { installed: "none" | "old" | "new"; versionCode: string; firstInstallTime: string; marker: string } =
+    { installed: "none", versionCode: "0", firstInstallTime: "", marker: "" };
   const answer = (input: ProcessInput): ProcessResult => {
     commands.push([input.command.replace(`${ANDROID_HOME}/`, ""), ...input.args].join(" "));
     environments.push({ command: [input.command, ...input.args].join(" "), env: input.env });
     const ok = (stdout: string): ProcessResult => ({ exitCode: 0, stdout, stderr: "" });
-    const [first, second] = input.args;
+    const line = input.args.join(" ");
     if (input.command === aapt2) {
-      if (second === "badging") return ok(`package: name='${device.apkPackage ?? "sh.jive.app"}' versionCode='${device.apkVersionCode ?? "13"}' versionName='0.9.0'\nminSdkVersion:'24'\n`);
-      return ok(`Binary APK\nPackage name=sh.jive.app id=7f\n    resource 0x7f0f0062 string/expo_runtime_version\n      () "${device.apkRuntime ?? "0.9.0"}"\n`);
+      if (line.startsWith("dump badging ")) return ok(`package: name='${device.apkPackage}' versionCode='${device.apkVersionCode}' versionName='0.9.0'\nminSdkVersion:'24'\n`);
+      return ok(`Binary APK\nPackage name=sh.jive.app id=7f\n    resource 0x7f0f0062 string/expo_runtime_version\n      () "${device.apkRuntime}"\n`);
     }
     if (input.command !== adb) return ok("");
-    if (first === "install" && second === "-r") {
-      if (device.refusesUpgrade === true) return { exitCode: 1, stdout: "Failure [INSTALL_FAILED_UPDATE_INCOMPATIBLE: signatures do not match]", stderr: "" };
+    if (line.startsWith("install -r ")) {
+      if (device.refusesUpgrade) return { exitCode: 1, stdout: "Failure [INSTALL_FAILED_UPDATE_INCOMPATIBLE: signatures do not match]", stderr: "" };
       state.installed = "new";
       state.versionCode = "13";
-      if (device.wipesDataOnUpgrade === true) state.marker = "";
-      if (device.reinstallsOnUpgrade === true) state.firstInstallTime = "2026-12-10 07:00:00";
+      if (device.wipesDataOnUpgrade) state.marker = "";
+      if (device.reinstallsOnUpgrade) state.firstInstallTime = "2026-12-10 07:00:00";
       return ok("Success\n");
     }
-    if (first === "install") {
+    if (line.startsWith("install ")) {
       state.installed = "old";
       state.versionCode = "12";
       state.firstInstallTime = "2026-12-10 06:28:00";
       return ok("Success\n");
     }
-    if (first === "shell" && second === "getprop") return ok(device.emulatorExitCode === undefined ? "1\n" : "\n");
-    if (first === "shell" && second === "id") return ok(`${device.adbUser ?? "0"}\n`);
-    if (first === "shell" && second?.startsWith("echo ")) {
-      state.marker = second.slice("echo ".length).split(" ")[0]!;
+    if (line.startsWith("shell getprop ")) return ok(Option.isNone(device.maybeEmulatorExitCode) ? "1\n" : "\n");
+    if (line === "shell id -u") return ok(`${device.adbUser}\n`);
+    if (line.startsWith("shell echo ")) {
+      state.marker = line.slice("shell echo ".length, line.indexOf(" > "));
       return ok("");
     }
-    if (first === "shell" && second?.startsWith("cat ")) return ok(`${state.marker}\n`);
-    if (first === "shell" && second === "dumpsys") {
+    if (line.startsWith("shell cat ")) return ok(`${state.marker}\n`);
+    if (line.startsWith("shell dumpsys ")) {
       return ok(`  Package [sh.jive.app] (a1):\n    versionCode=${state.versionCode} minSdk=24 targetSdk=35\n    firstInstallTime=${state.firstInstallTime}\n`);
     }
-    if (first === "shell" && second === "pidof") {
-      return state.installed === "new" && device.diesAfterUpgrade === true ? { exitCode: 1, stdout: "", stderr: "" } : ok("4242\n");
+    if (line.startsWith("shell pidof ")) {
+      if (state.installed === "new" && device.goesOfflineAfterUpgrade) return { exitCode: 1, stdout: "", stderr: "adb: device offline\n" };
+      return state.installed === "new" && device.diesAfterUpgrade ? { exitCode: 1, stdout: "", stderr: "" } : ok("4242\n");
     }
-    if (first === "logcat" && input.args.includes("-d")) {
-      return state.installed === "new" && device.crashesAfterUpgrade === true
+    if (line === "logcat -b crash -d") {
+      return state.installed === "new" && device.crashesAfterUpgrade
         ? ok("E AndroidRuntime: FATAL EXCEPTION: main\nE AndroidRuntime: Process: sh.jive.app, PID: 4242\nE AndroidRuntime: java.lang.UnsatisfiedLinkError\n")
         : ok("");
     }
@@ -110,7 +128,7 @@ function proveOn(device: Device, request: AndroidUpgrade = upgrade) {
     *background(input) {
       commands.push(["background", input.command.replace(`${ANDROID_HOME}/`, ""), ...input.args].join(" "));
       environments.push({ command: [input.command, ...input.args].join(" "), env: input.env });
-      return { exitCode: device.emulatorExitCode === undefined ? Effect.never : Effect.succeed(device.emulatorExitCode) };
+      return { exitCode: Option.match(device.maybeEmulatorExitCode, { onNone: () => Effect.never, onSome: (exitCode) => Effect.succeed(exitCode) }) };
     },
   });
   const client = HttpClient.make((request, url) => Effect.sync(() => {
@@ -126,7 +144,7 @@ function proveOn(device: Device, request: AndroidUpgrade = upgrade) {
     const fiber = yield* Effect.forkChild(Effect.exit(effunct(function* () {
       yield* (yield* appExpoModules.AndroidUpgradeCheck).prove(request);
     })()));
-    while (fiber.pollUnsafe() === undefined) {
+    while (Option.isNone(Option.fromUndefinedOr(fiber.pollUnsafe()))) {
       yield* TestClock.adjust("1 minute");
       yield* Effect.yieldNow;
     }
@@ -143,15 +161,12 @@ function proveOn(device: Device, request: AndroidUpgrade = upgrade) {
   );
 }
 
-const failureOf = (exit: Exit.Exit<void, string>): string => Option.getOrElse(Exit.findErrorOption(exit), () => "");
-
-let savedAndroidHome: string | undefined;
-beforeAll(() => { savedAndroidHome = process.env["ANDROID_HOME"]; process.env["ANDROID_HOME"] = ANDROID_HOME; });
-afterAll(() => { if (savedAndroidHome === undefined) delete process.env["ANDROID_HOME"]; else process.env["ANDROID_HOME"] = savedAndroidHome; });
+/** Why the proof failed; throws when it passed. */
+const failureOf = (exit: Exit.Exit<void, string>): string => Option.getOrThrow(Exit.findErrorOption(exit));
 
 describe("prove", () => {
   test("installs the build phones have, marks its data, upgrades it, and checks the upgrade kept everything", function* () {
-    const { exit, commands, downloads } = yield* proveOn({});
+    const { exit, commands, downloads } = yield* proveOn(GOOD_UPGRADE);
     expect(Exit.isSuccess(exit)).toBe(true);
     expect(downloads).toEqual([upgrade.installed.artifactUrl, upgrade.upgrade.artifactUrl]);
     const launch = [
@@ -179,7 +194,7 @@ describe("prove", () => {
   });
 
   test("reads the new APK with aapt2, which reads the binary manifest, before installing the emulator", function* () {
-    const { commands } = yield* proveOn({});
+    const { commands } = yield* proveOn(GOOD_UPGRADE);
     expect(commands.slice(0, 5)).toEqual([
       "sh -c yes | \"/sdk/cmdline-tools/latest/bin/sdkmanager\" --licenses > /dev/null",
       `cmdline-tools/latest/bin/sdkmanager --install build-tools;${BUILD_TOOLS_VERSION}`,
@@ -190,20 +205,22 @@ describe("prove", () => {
   });
 
   test("checks the new APK is the app's and runs the runtime before starting any emulator", function* () {
-    const runtime = yield* proveOn({ apkRuntime: "0.8.0" });
+    const runtime = yield* proveOn({ ...GOOD_UPGRADE, apkRuntime: "0.8.0" });
     expect(failureOf(runtime.exit)).toBe("the new APK carries runtime 0.8.0, not 0.9.0");
     expect(runtime.commands.some((command) => command.startsWith("background"))).toBe(false);
-    const other = yield* proveOn({ apkPackage: "sh.jive.other" });
+    const other = yield* proveOn({ ...GOOD_UPGRADE, apkPackage: "sh.jive.other" });
     expect(failureOf(other.exit)).toBe("the new APK is sh.jive.other, not sh.jive.app");
+    const unversioned = yield* proveOn({ ...GOOD_UPGRADE, apkVersionCode: "" });
+    expect(failureOf(unversioned.exit)).toBe("aapt2 dump badging printed a package line without a version code for the new APK");
   });
 
   test("checks the version code the device runs after the upgrade against the one the new APK declares", function* () {
-    const { exit } = yield* proveOn({ apkVersionCode: "14" });
+    const { exit } = yield* proveOn({ ...GOOD_UPGRADE, apkVersionCode: "14" });
     expect(failureOf(exit)).toBe("the device runs version code 13 after the upgrade, not build new-build's 14");
   });
 
   test("gives avdmanager and the emulator one AVD folder inside its own temp folder, and nothing else of its own", function* () {
-    const { exit, environments, directories } = yield* proveOn({});
+    const { exit, environments, directories } = yield* proveOn(GOOD_UPGRADE);
     expect(Exit.isSuccess(exit)).toBe(true);
     expect(directories).toEqual(["/work/avd"]);
     const avdmanager = environments.filter(({ command }) => command.includes("/cmdline-tools/latest/bin/avdmanager"));
@@ -213,18 +230,19 @@ describe("prove", () => {
   });
 
   test("fails as soon as the emulator exits, instead of waiting out the boot limit", function* () {
-    const { exit, commands } = yield* proveOn({ emulatorExitCode: 1 });
+    const { exit, commands } = yield* proveOn({ ...GOOD_UPGRADE, maybeEmulatorExitCode: Option.some(1) });
     expect(failureOf(exit)).toBe("the emulator exited with code 1 before it finished booting; its output above says why");
     expect(commands.some((command) => command.includes("install /work/installed.apk"))).toBe(false);
   });
 
-  const refusals = [
-    { name: "an install Android refuses", device: { refusesUpgrade: true }, failure: "could not install build new-build over build installed-build" },
-    { name: "an upgrade that loses the app's data", device: { wipesDataOnUpgrade: true }, failure: "lost the app's data" },
-    { name: "a new install in place of an upgrade", device: { reinstallsOnUpgrade: true }, failure: "installed as a new app, not an upgrade" },
-    { name: "a crash after the upgrade", device: { crashesAfterUpgrade: true }, failure: "build new-build crashed after launch" },
-    { name: "an app that stops after the upgrade", device: { diesAfterUpgrade: true }, failure: "build new-build was not running" },
-    { name: "an adb that can't become root", device: { adbUser: "2000" }, failure: "not root" },
+  const refusals: ReadonlyArray<{ readonly name: string; readonly device: Device; readonly failure: string }> = [
+    { name: "an install Android refuses", device: { ...GOOD_UPGRADE, refusesUpgrade: true }, failure: "could not install build new-build over build installed-build" },
+    { name: "an upgrade that loses the app's data", device: { ...GOOD_UPGRADE, wipesDataOnUpgrade: true }, failure: "lost the app's data" },
+    { name: "a new install in place of an upgrade", device: { ...GOOD_UPGRADE, reinstallsOnUpgrade: true }, failure: "installed as a new app, not an upgrade" },
+    { name: "a crash after the upgrade", device: { ...GOOD_UPGRADE, crashesAfterUpgrade: true }, failure: "build new-build crashed after launch" },
+    { name: "an app that stops after the upgrade", device: { ...GOOD_UPGRADE, diesAfterUpgrade: true }, failure: "build new-build was not running" },
+    { name: "an adb that can't ask whether the app runs", device: { ...GOOD_UPGRADE, goesOfflineAfterUpgrade: true }, failure: "The upgrade check could not see whether build new-build is running: adb: device offline" },
+    { name: "an adb that can't become root", device: { ...GOOD_UPGRADE, adbUser: "2000" }, failure: "not root" },
   ];
   for (const { name, device, failure } of refusals) {
     test(`fails on ${name}`, function* () {
@@ -240,7 +258,7 @@ describe("prove", () => {
       installed: { buildId: hostile, artifactUrl: upgrade.installed.artifactUrl },
       upgrade: { ...upgrade.upgrade, buildId: `${hostile}2` },
     };
-    const { exit, commands } = yield* proveOn({}, request);
+    const { exit, commands } = yield* proveOn(GOOD_UPGRADE, request);
     expect(Exit.isSuccess(exit)).toBe(true);
     const shellCommands = commands.filter((command) => command.startsWith("platform-tools/adb shell"));
     expect(shellCommands.some((command) => command.includes(hostile))).toBe(false);
@@ -256,7 +274,7 @@ describe("prove", () => {
   ];
   for (const { name, packageName } of unsafePackageNames) {
     test(`refuses a package name with ${name} before running anything`, function* () {
-      const { exit, commands, downloads } = yield* proveOn({}, { ...upgrade, packageName });
+      const { exit, commands, downloads } = yield* proveOn(GOOD_UPGRADE, { ...upgrade, packageName });
       expect(failureOf(exit)).toBe(`"${packageName}" is not an Android package name`);
       expect(commands).toEqual([]);
       expect(downloads).toEqual([]);
@@ -265,7 +283,7 @@ describe("prove", () => {
 
   test("fails without an Android SDK", function* () {
     delete process.env["ANDROID_HOME"];
-    const { exit, commands } = yield* proveOn({});
+    const { exit, commands } = yield* proveOn(GOOD_UPGRADE);
     process.env["ANDROID_HOME"] = ANDROID_HOME;
     expect(failureOf(exit)).toContain("ANDROID_HOME is not set");
     expect(commands).toEqual([]);

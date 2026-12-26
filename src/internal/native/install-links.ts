@@ -1,4 +1,5 @@
-import { Effect, Schema, SchemaIssue, pipe } from "effect";
+import { Formatter, Schema, type Effect } from "effect";
+import { decodeJsonText } from "../common/json";
 import type { NativePlatform } from "../public/manifest";
 
 /**
@@ -21,14 +22,15 @@ export interface InstallLink {
   readonly artifactUrl: string;
 }
 
-export type InstallLinks = Partial<Record<NativePlatform, InstallLink>>;
+/** The link of each platform the app is built for. */
+export type InstallLinks = ReadonlyMap<NativePlatform, InstallLink>;
 
 export function buildPageUrl(input: { readonly owner: string; readonly slug: string; readonly buildId: string }): string {
   return `https://expo.dev/accounts/${encodeURIComponent(input.owner)}/projects/${encodeURIComponent(input.slug)}/builds/${encodeURIComponent(input.buildId)}`;
 }
 
 export function renderInstallLinks(links: InstallLinks): string {
-  return `${JSON.stringify(links, null, 2)}\n`;
+  return `${Formatter.formatJson(Object.fromEntries(links), { space: 2 })}\n`;
 }
 
 /**
@@ -47,15 +49,7 @@ const PublishedInstallLinksSchema = Schema.Struct({
 export type PublishedInstallLinks = typeof PublishedInstallLinksSchema.Type;
 export type PublishedLink = typeof PublishedLink.Type;
 
-const formatSchemaError = SchemaIssue.makeFormatterDefault();
-
 /** Decodes the text of a served install-links.json, failing with a readable reason when it is not one. */
 export function parsePublishedInstallLinks(text: string): Effect.Effect<PublishedInstallLinks, string> {
-  return pipe(
-    Effect.try({ try: () => JSON.parse(text) as unknown, catch: () => "it is not JSON" }),
-    Effect.flatMap((json) => pipe(
-      Schema.decodeUnknownEffect(PublishedInstallLinksSchema, { onExcessProperty: "ignore" })(json),
-      Effect.mapError((e) => formatSchemaError(e.issue)),
-    )),
-  );
+  return decodeJsonText({ schema: PublishedInstallLinksSchema, text, notJson: () => "it is not JSON", wrongShape: (problem) => problem });
 }

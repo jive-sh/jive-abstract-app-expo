@@ -1,4 +1,5 @@
-import { Option } from "effect";
+import { Array as Arr, Option, Result, pipe } from "effect";
+import { firstGroup } from "./first-group";
 
 /** The application id and version code an APK's binary manifest declares. */
 export interface ApkPackage {
@@ -8,14 +9,15 @@ export interface ApkPackage {
 
 /**
  * The package line of `aapt2 dump badging <apk>`, which aapt2 reads from the APK's binary manifest:
- * `package: name='sh.jive.app' versionCode='5' versionName='0.8.0' ...`. None when the output has no such line.
+ * `package: name='sh.jive.app' versionCode='5' versionName='0.8.0' ...`. Fails with what the output lacks.
  */
-export function apkPackageOf(badging: string): Option.Option<ApkPackage> {
-  const line = /^package: (.*)$/m.exec(badging)?.[1];
-  const packageName = line === undefined ? undefined : /\bname='([^']*)'/.exec(line)?.[1];
-  const versionCode = line === undefined ? undefined : /\bversionCode='(\d+)'/.exec(line)?.[1];
-  if (packageName === undefined || versionCode === undefined) return Option.none();
-  return Option.some({ packageName, versionCode });
+export function apkPackageOf(badging: string): Result.Result<ApkPackage, string> {
+  return Result.gen(function* () {
+    const line = yield* Result.fromOption(firstGroup(badging, /^package: (.*)$/m), () => "no package line");
+    const packageName = yield* Result.fromOption(firstGroup(line, /\bname='([^']*)'/), () => "a package line without a name");
+    const versionCode = yield* Result.fromOption(firstGroup(line, /\bversionCode='(\d+)'/), () => "a package line without a version code");
+    return { packageName, versionCode };
+  });
 }
 
 /**
@@ -25,15 +27,10 @@ export function apkPackageOf(badging: string): Option.Option<ApkPackage> {
  */
 export function defaultStringResourceOf(input: { readonly resources: string; readonly name: string }): Option.Option<string> {
   const lines = input.resources.split("\n");
-  const start = lines.findIndex((line) => {
-    const words = line.trim().split(/\s+/);
-    return words[0] === "resource" && words[2] === `string/${input.name}`;
-  });
-  if (start === -1) return Option.none();
-  for (const line of lines.slice(start + 1)) {
-    if (/^\s*(resource|type|Package) /.test(line)) return Option.none();
-    const value = /^\s*\(\) "(.*)"\s*$/.exec(line)?.[1];
-    if (value !== undefined) return Option.some(value);
-  }
-  return Option.none();
+  return pipe(
+    lines,
+    Arr.findFirstIndex((line) => Option.contains(firstGroup(line, /^\s*resource\s+\S+\s+string\/(\S+)/), input.name)),
+    Option.map((start) => Arr.takeWhile(lines.slice(start + 1), (line) => !/^\s*(resource|type|Package) /.test(line))),
+    Option.flatMap(Arr.findFirst((line) => firstGroup(line, /^\s*\(\) "(.*)"\s*$/))),
+  );
 }

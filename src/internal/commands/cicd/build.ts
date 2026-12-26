@@ -16,9 +16,9 @@ export const build = makeCicdCommand(
     const expo = yield* appExpoModules.Expo;
 
     // Written first, so the checks below, the exports and every later Expo and EAS command read the same config.
-    const linking = nativeLinkingConfig(config);
-    yield* expo.writeGeneratedConfig(Option.map(linking, renderAppConfig));
-    if (Option.isSome(linking)) {
+    const maybeLinking = nativeLinkingConfig(config);
+    yield* expo.writeGeneratedConfig(Option.map(maybeLinking, renderAppConfig));
+    if (Option.isSome(maybeLinking)) {
       yield* Effect.log(`Wrote ${GENERATED_APP_CONFIG_FILE}, which makes ${Option.getOrThrow(config.domain)} the universal link and App Link domain of: ${config.native.platforms.join(", ")}`);
     }
 

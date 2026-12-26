@@ -24,6 +24,7 @@ import { ABSTRACT_KEY, PREVIEW_ENVIRONMENT, type AppExpoConfig, type NativePlatf
 import type { NativeBuild } from "../eas/interface";
 import type { AppConfig } from "../expo/interface";
 import { appExpoModules } from "../index";
+import { AppleTeam } from "../signing-credentials/interface";
 import type { IDeployer } from "./interface";
 
 export class DeployerImpl extends implementing(appExpoModules.Deployer).uses(
@@ -39,39 +40,41 @@ export class DeployerImpl extends implementing(appExpoModules.Deployer).uses(
   *deploy({ environment, context }: { readonly environment: string; readonly context: PipelineContext }): EffectGen<void, string> {
     const { Package, Expo, Eas } = this.dependencies;
     const config = (yield* Package.load()).jive[ABSTRACT_KEY];
-    const plan = planWebDeployment({ config, environment, context });
-    const settings = environmentSettings(config, environment);
-    if (Option.isNone(plan) || Option.isNone(settings)) {
+    const maybePlan = planWebDeployment({ config, environment, context });
+    const maybeSettings = environmentSettings(config, environment);
+    if (Option.isNone(maybePlan) || Option.isNone(maybeSettings)) {
       return yield* Effect.fail(`"${environment}" is not an environment this package deploys`);
     }
+    const plan = maybePlan.value;
+    const settings = maybeSettings.value;
     const message = `${context.sourceBranch}@${context.sourceCommitSha}`;
     const { platforms } = config.native;
     const updatesNativeApps = environment !== PREVIEW_ENVIRONMENT && platforms.length > 0;
-    const appConfig = platforms.length > 0 || Option.isSome(config.domain) ? Option.some(yield* Expo.readAppConfig()) : Option.none<AppConfig>();
+    const maybeAppConfig = platforms.length > 0 || Option.isSome(config.domain) ? Option.some(yield* Expo.readAppConfig()) : Option.none<AppConfig>();
     // Where EAS serves this environment, before and after the upload. EAS reports production at its expo.app URL
     // even when a custom domain is set, and that URL answers whatever the domain's DNS says.
-    const servedAt = Option.isSome(config.domain) && plan.value.promotion._tag === "Production"
+    const servedAt = Option.isSome(config.domain) && plan.promotion._tag === "Production"
       ? productionExpoAppUrl(config.web.subdomain)
-      : plan.value.url;
+      : plan.url;
 
     // Builds start first: a project's first one generates its Android keystore, whose fingerprint the web
     // export's assetlinks.json must carry from the first release on.
     if (updatesNativeApps) {
-      if (Option.isNone(appConfig)) return yield* Effect.fail("the Expo config was not read; this is a bug");
-      const { runtimeVersion, owner, slug } = appConfig.value;
+      if (Option.isNone(maybeAppConfig)) return yield* Effect.fail("the Expo config was not read; this is a bug");
+      const { runtimeVersion, owner, slug } = maybeAppConfig.value;
       if (Option.isNone(runtimeVersion)) return yield* Effect.fail("expo.runtimeVersion is not set; build should have stopped on this");
       if (Option.isNone(owner)) return yield* Effect.fail("expo.owner is not set; build should have stopped on this");
-      const installLinks: Partial<Record<NativePlatform, InstallLink>> = {};
+      const installLinks = new Map<NativePlatform, InstallLink>();
       // What phones were told to install until now, read before this deploy replaces it.
-      const published = config.native.distribution === "internal" && platforms.includes("android")
+      const maybePublished = config.native.distribution === "internal" && platforms.includes("android")
         ? yield* this.dependencies.SiteInstallLinks.read({ siteUrl: servedAt })
         : Option.none<PublishedInstallLinks>();
       for (const platform of platforms) {
         const profile = nativeChannel(environment);
-        const existing = yield* Eas.findBuild({ platform, profile, runtimeVersion: runtimeVersion.value });
+        const maybeExisting = yield* Eas.findBuild({ platform, profile, runtimeVersion: runtimeVersion.value });
         let build: NativeBuild;
-        if (Option.isSome(existing)) {
-          build = existing.value;
+        if (Option.isSome(maybeExisting)) {
+          build = maybeExisting.value;
           yield* Effect.log(`${platform}: build ${build.id} (${build.status}) already runs runtime ${runtimeVersion.value}`);
         } else {
           build = yield* Eas.startBuild({ platform, profile, message });
@@ -86,34 +89,34 @@ export class DeployerImpl extends implementing(appExpoModules.Deployer).uses(
         if (Option.isNone(build.artifactUrl)) return yield* Effect.fail(`EAS reports build ${build.id} finished without a download link`);
         if (platform === "android") {
           yield* this.proveAndroidUpgrade({
-            installed: Option.flatMap(published, ({ android }) => android),
+            installed: Option.flatMap(maybePublished, ({ android }) => android),
             build: { buildId: build.id, artifactUrl: build.artifactUrl.value, runtimeVersion: runtimeVersion.value },
-            packageName: appConfig.value.androidPackage,
+            packageName: maybeAppConfig.value.androidPackage,
           });
         }
-        installLinks[platform] = {
+        installLinks.set(platform, {
           buildId: build.id,
           url: buildPageUrl({ owner: owner.value, slug, buildId: build.id }),
           runtimeVersion: runtimeVersion.value,
           artifactUrl: build.artifactUrl.value,
-        };
+        });
       }
       if (config.native.distribution === "internal") {
         yield* this.writeExportFile({ exportDir: webExportDir(environment), path: INSTALL_LINKS_PATH, content: renderInstallLinks(installLinks) });
       }
     }
 
-    if (Option.isSome(config.domain) && platforms.length > 0 && Option.isSome(appConfig)) {
-      yield* this.writeAppSiteFiles({ config, appConfig: appConfig.value, exportDir: webExportDir(environment) });
+    if (Option.isSome(config.domain) && platforms.length > 0 && Option.isSome(maybeAppConfig)) {
+      yield* this.writeAppSiteFiles({ config, appConfig: maybeAppConfig.value, exportDir: webExportDir(environment) });
     }
 
-    yield* Effect.log(`Deploying the ${environment} web app as ${plan.value.id}, served at ${plan.value.url}`);
+    yield* Effect.log(`Deploying the ${environment} web app as ${plan.id}, served at ${plan.url}`);
     const deployment = yield* Eas.deployWeb({
       exportDir: webExportDir(environment),
       subdomain: config.web.subdomain,
-      id: plan.value.id,
-      promotion: plan.value.promotion,
-      easEnvironment: settings.value.easEnvironment,
+      id: plan.id,
+      promotion: plan.promotion,
+      easEnvironment: settings.easEnvironment,
     });
     // deploy:plan already announced a URL, and the pipeline links to it; EAS reporting another means that
     // link would mislead.
@@ -122,8 +125,8 @@ export class DeployerImpl extends implementing(appExpoModules.Deployer).uses(
     }
     yield* Effect.log(`Deployed ${deployment.identifier}; ${environment} is live at ${servedAt}`);
 
-    if (Option.isSome(config.domain) && plan.value.promotion._tag === "Production" && Option.isSome(appConfig)) {
-      const projectId = yield* this.projectId(appConfig.value);
+    if (Option.isSome(config.domain) && plan.promotion._tag === "Production" && Option.isSome(maybeAppConfig)) {
+      const projectId = yield* this.projectId(maybeAppConfig.value);
       const report = describeCustomDomain(yield* this.dependencies.CustomDomains.ensure({ projectId, hostname: config.domain.value }));
       yield* (report.ready ? Effect.log(report.text) : Effect.logWarning(report.text));
     }
@@ -135,15 +138,16 @@ export class DeployerImpl extends implementing(appExpoModules.Deployer).uses(
     if (!updatesNativeApps) return;
     const channel = nativeChannel(environment);
     for (const platform of platforms) {
-      yield* Eas.publishUpdate({ platform, channel, easEnvironment: settings.value.easEnvironment, message, variables: settings.value.variables });
+      yield* Eas.publishUpdate({ platform, channel, easEnvironment: settings.easEnvironment, message, variables: settings.variables });
       yield* Effect.log(`${platform}: published an update to channel ${channel}`);
     }
   }
 
   /**
    * Writes the association files the custom domain must serve for each native app into the web export about
-   * to be uploaded. One whose signing identity EAS does not hold yet is left out with a warning: iOS has no
-   * team ID until its credentials are set up, and Android no keystore before its first build.
+   * to be uploaded. One whose signing identity EAS does not report is left out with a warning, which says whether EAS
+   * holds nothing yet (iOS before its credentials are set up, Android before its first build) or holds a keystore or
+   * credentials without the value the file needs.
    */
   private *writeAppSiteFiles(input: { readonly config: AppExpoConfig; readonly appConfig: AppConfig; readonly exportDir: string }): EffectGen<void, string> {
     const { config, appConfig, exportDir } = input;
@@ -154,21 +158,27 @@ export class DeployerImpl extends implementing(appExpoModules.Deployer).uses(
     if (config.native.platforms.includes("ios")) {
       if (Option.isNone(appConfig.iosBundleIdentifier)) return yield* Effect.fail("expo.ios.bundleIdentifier is not set; build should have stopped on this");
       const bundleIdentifier = appConfig.iosBundleIdentifier.value;
-      const teamId = yield* credentials.appleTeamId({ projectId, bundleIdentifier });
-      if (Option.isSome(teamId)) {
-        files.push({ path: APPLE_APP_SITE_ASSOCIATION_PATH, content: renderAppleAppSiteAssociation({ appleTeamId: teamId.value, bundleIdentifier }) });
-      } else {
-        yield* Effect.logWarning(`ios: EAS holds no credentials for ${bundleIdentifier} yet, so this export has no ${APPLE_APP_SITE_ASSOCIATION_PATH} and universal links will not open the app until a deploy after its credentials are set up`);
-      }
+      const team = yield* credentials.appleTeam({ projectId, bundleIdentifier });
+      const withoutFile = `so this export has no ${APPLE_APP_SITE_ASSOCIATION_PATH} and universal links will not open the app`;
+      yield* AppleTeam.$match(team, {
+        Team: ({ id }) => Effect.sync(() => {
+          files.push({ path: APPLE_APP_SITE_ASSOCIATION_PATH, content: renderAppleAppSiteAssociation({ appleTeamId: id, bundleIdentifier }) });
+        }),
+        NoCredentials: () => Effect.logWarning(`ios: EAS holds no credentials for ${bundleIdentifier} yet, ${withoutFile} until a deploy after its credentials are set up`),
+        NoTeam: () => Effect.logWarning(`ios: EAS holds credentials for ${bundleIdentifier} but reports no Apple team for them, ${withoutFile} until a deploy after EAS reports one`),
+      });
     }
 
     if (config.native.platforms.includes("android")) {
       if (Option.isNone(appConfig.androidPackage)) return yield* Effect.fail("expo.android.package is not set; build should have stopped on this");
       const packageName = appConfig.androidPackage.value;
-      const sha256Fingerprints = yield* credentials.androidFingerprints({ projectId, packageName });
-      if (sha256Fingerprints.length > 0) {
-        files.push({ path: ASSET_LINKS_PATH, content: renderAssetLinks({ packageName, sha256Fingerprints }) });
-      } else {
+      const { sha256Fingerprints, someWithoutFingerprint } = yield* credentials.androidKeystores({ projectId, packageName });
+      const hasFingerprint = sha256Fingerprints.length > 0;
+      if (hasFingerprint) files.push({ path: ASSET_LINKS_PATH, content: renderAssetLinks({ packageName, sha256Fingerprints }) });
+      if (someWithoutFingerprint) {
+        const outcome = hasFingerprint ? `${ASSET_LINKS_PATH} leaves it out` : `this export has no ${ASSET_LINKS_PATH}`;
+        yield* Effect.logWarning(`android: EAS holds a keystore for ${packageName} but reports no SHA-256 fingerprint for it, so ${outcome} and App Links will not open an app signed with that keystore`);
+      } else if (!hasFingerprint) {
         yield* Effect.logWarning(`android: EAS holds no keystore for ${packageName} yet, so this export has no ${ASSET_LINKS_PATH} and App Links will not open the app until a deploy after its first build`);
       }
     }

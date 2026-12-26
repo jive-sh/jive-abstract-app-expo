@@ -33,5 +33,5 @@ export interface IExpo {
    * Writes the dynamic config Expo evaluates over the app's app.json, or with None removes the one an earlier
    * build wrote. Fails when the app has a dynamic config of its own, since Expo reads only one.
    */
-  writeGeneratedConfig(source: Option.Option<string>): EffectGen<void, string>;
+  writeGeneratedConfig(maybeSource: Option.Option<string>): EffectGen<void, string>;
 }

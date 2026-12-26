@@ -1,8 +1,9 @@
-import { Effect, FileSystem, Option, Schema, SchemaIssue, pipe } from "effect";
+import { Array as Arr, Effect, FileSystem, Option, Schema, pipe } from "effect";
 import { implementing, type EffectGen } from "effective-modules";
 import { resolve } from "node:path";
 import { Promotion, deploymentUrl } from "../../hosting/web-target";
 import { readExpoToken } from "../../common/expo-token";
+import { decodeJsonText } from "../../common/json";
 import type { NativePlatform } from "../../public/manifest";
 import { appExpoModules } from "../index";
 import type { ProcessResult } from "../process/interface";
@@ -19,8 +20,6 @@ export const UPDATE_EXPORT_DIR = "dist/eas-update";
 /** Statuses of a build that is, or will become, installable; anything else means a new one is needed. */
 const USABLE_BUILD_STATUSES = new Set(["NEW", "IN_QUEUE", "IN_PROGRESS", "FINISHED"]);
 
-const formatSchemaError = SchemaIssue.makeFormatterDefault();
-
 /** `eas deploy --json`, from eas-cli's `formatWorkerDeploymentJson`. */
 const DeployOutput = Schema.Struct({
   identifier: Schema.NonEmptyString,
@@ -29,18 +28,24 @@ const DeployOutput = Schema.Struct({
   production: Schema.OptionFromOptionalKey(Schema.Struct({ url: Schema.NonEmptyString })),
 });
 
+/**
+ * A field EAS CLI leaves out or prints as null when it has no value. `Schema.OptionFromOptionalNullOr` reads both too, but
+ * its errors say undefined was expected, which JSON can't hold.
+ */
+const absentOrNull = <S extends Schema.Top>(schema: S) => Schema.OptionFromOptionalKey(Schema.OptionFromNullOr(schema));
+
 /** A build as `eas build:list --json` and `eas build:view --json` print it; `artifacts` is empty until it finishes. */
 const Build = Schema.Struct({
   id: Schema.NonEmptyString,
   status: Schema.NonEmptyString,
-  artifacts: Schema.optionalKey(Schema.NullOr(Schema.Struct({ buildUrl: Schema.optionalKey(Schema.NullOr(Schema.NonEmptyString)) }))),
+  artifacts: absentOrNull(Schema.Struct({ buildUrl: absentOrNull(Schema.NonEmptyString) })),
 });
 const Builds = Schema.Array(Build);
 
 const nativeBuildOf = (build: typeof Build.Type): NativeBuild => ({
   id: build.id,
   status: build.status,
-  artifactUrl: Option.fromNullishOr(build.artifacts?.buildUrl),
+  artifactUrl: pipe(Option.flatten(build.artifacts), Option.flatMap(({ buildUrl }) => Option.flatten(buildUrl))),
 });
 
 /** How often, and for how long, a deploy checks on a build it waits for. EAS builds usually take 10 to 30 minutes. */
@@ -53,14 +58,12 @@ function decodeJson<S extends Schema.Top & { readonly DecodingServices: never }>
   what: string,
   stdout: string,
 ): Effect.Effect<S["Type"], string> {
-  return pipe(
-    Effect.try({
-      try: () => JSON.parse(stdout) as unknown,
-      catch: (e) => `${what} printed something other than JSON: ${(e as Error).message}\n${stdout.trim()}`,
-    }),
-    Effect.flatMap((json) => Schema.decodeUnknownEffect(schema, { onExcessProperty: "ignore" })(json)),
-    Effect.catchTag("SchemaError", (e) => Effect.fail(`${what} printed JSON of an unexpected shape:\n${formatSchemaError(e.issue)}`)),
-  );
+  return decodeJsonText({
+    schema,
+    text: stdout,
+    notJson: (reason) => `${what} printed something other than JSON: ${reason}\n${stdout.trim()}`,
+    wrongShape: (problem) => `${what} printed JSON of an unexpected shape:\n${problem}`,
+  });
 }
 
 export class EasImpl extends implementing(appExpoModules.Eas).uses(appExpoModules.Process, FileSystem.FileSystem) implements IEas {
@@ -104,13 +107,13 @@ export class EasImpl extends implementing(appExpoModules.Eas).uses(appExpoModule
 
   /** The URL `eas deploy` or `eas deploy:alias` reports for the promotion that was asked for. */
   private *promotedUrl(promotion: Promotion, output: Schema.Schema.Type<typeof DeployOutput>): EffectGen<WebDeployment, string> {
-    const url = Promotion.$match(promotion, {
+    const maybeUrl = Promotion.$match(promotion, {
       Production: () => Option.map(output.production, ({ url }) => url),
-      Alias: () => pipe(output.aliases, Option.flatMap((aliases) => Option.fromNullishOr(aliases[0])), Option.map(({ url }) => url)),
+      Alias: () => pipe(output.aliases, Option.flatMap(Arr.head), Option.map(({ url }) => url)),
       None: () => Option.some(output.url),
     });
-    if (Option.isNone(url)) return yield* Effect.fail(`EAS did not report the URL for its ${promotion._tag} promotion:\n${JSON.stringify(output)}`);
-    return { identifier: output.identifier, url: url.value };
+    if (Option.isNone(maybeUrl)) return yield* Effect.fail(`EAS did not report the URL for its ${promotion._tag} promotion:\n${JSON.stringify(output)}`);
+    return { identifier: output.identifier, url: maybeUrl.value };
   }
 
   *writeConfig(easJson: string): EffectGen<void, string> {
@@ -134,7 +137,7 @@ export class EasImpl extends implementing(appExpoModules.Eas).uses(appExpoModule
       "--limit", "10",
       "--json", "--non-interactive",
     ]));
-    return Option.map(Option.fromNullishOr(builds.find(({ status }) => USABLE_BUILD_STATUSES.has(status))), nativeBuildOf);
+    return Option.map(Arr.findFirst(builds, ({ status }) => USABLE_BUILD_STATUSES.has(status)), nativeBuildOf);
   }
 
   *waitForBuild(input: { readonly buildId: string }): EffectGen<NativeBuild, string> {
@@ -164,9 +167,9 @@ export class EasImpl extends implementing(appExpoModules.Eas).uses(appExpoModule
       "--no-wait",
       "--json", "--non-interactive",
     ]));
-    const [build] = builds;
-    if (build === undefined) return yield* Effect.fail("eas build reported no build");
-    return nativeBuildOf(build);
+    const maybeBuild = Arr.head(builds);
+    if (Option.isNone(maybeBuild)) return yield* Effect.fail("eas build reported no build");
+    return nativeBuildOf(maybeBuild.value);
   }
 
   *publishUpdate(input: {

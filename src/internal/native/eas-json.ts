@@ -1,3 +1,4 @@
+import { Formatter } from "effect";
 import type { AppExpoConfig } from "../public/manifest";
 
 /** The eas-cli release the generated eas.json asks for, matching this package's eas-cli peer range. */
@@ -33,5 +34,5 @@ export function renderEasJson(config: AppExpoConfig): string {
     autoIncrement: true,
     ...(config.native.distribution === "internal" ? { android: { buildType: "apk" } } : {}),
   }]));
-  return `${JSON.stringify({ cli: { version: EAS_CLI_VERSION_RANGE, appVersionSource: "remote" }, build }, null, 2)}\n`;
+  return `${Formatter.formatJson({ cli: { version: EAS_CLI_VERSION_RANGE, appVersionSource: "remote" }, build }, { space: 2 })}\n`;
 }

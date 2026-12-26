@@ -1,9 +1,10 @@
 import { describe, expect, test } from "bun:test";
-import { Option, Schema } from "effect";
+import { Array as Arr, Option, Record, Schema, pipe } from "effect";
+import { currentEnvironment } from "jive-abstract-library";
 import { readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { GENERATED_APP_CONFIG_FILE, nativeLinkingConfig, renderAppConfig } from "../src/internal/linking/app-config";
-import { AppExpoSchema } from "../src/internal/public/manifest";
+import { ABSTRACT_KEY, PackageJsonSchema } from "../src/internal/public/manifest";
 
 /**
  * Runs the hooks against the fixture app in test/fixture the way Jive's pipeline does, up to the point where
@@ -24,10 +25,22 @@ const pullRequest = JSON.stringify({
   event: { type: "PULL_REQUEST", id: "7", destinationBranch: "main" },
 });
 
-function hook(script: string, env: Record<string, string | undefined> = {}) {
+const readFixture = (file: string) => readFileSync(join(FIXTURE_DIR, file), "utf8");
+
+const EasJson = Schema.fromJsonString(Schema.Struct({ build: Schema.Record(Schema.String, Schema.Unknown) }));
+
+/** What `expo config --type introspect` says a native build of the app would contain, as far as the links test reads it. */
+const Introspection = Schema.fromJsonString(Schema.Struct({ _internal: Schema.Struct({ modResults: Schema.Struct({
+  android: Schema.Struct({ manifest: Schema.Struct({ manifest: Schema.Struct({
+    application: Schema.Array(Schema.Struct({ activity: Schema.Array(Schema.Struct({ "intent-filter": Schema.Array(Schema.Unknown) })) })),
+  }) }) }),
+  ios: Schema.Struct({ entitlements: Schema.Record(Schema.String, Schema.Unknown) }),
+}) }) }));
+
+function hook(script: string, env: Record<string, string> = {}) {
   const result = Bun.spawnSync(["bun", "run", script], {
     cwd: FIXTURE_DIR,
-    env: { ...process.env, EXPO_TOKEN: undefined, ...env },
+    env: { ...Record.remove(currentEnvironment(), "EXPO_TOKEN"), ...env },
     stdout: "pipe",
     stderr: "pipe",
   });
@@ -46,16 +59,23 @@ describe("the hooks, run against test/fixture", () => {
     const { exitCode, stdout } = hook("jive:cicd:get-config");
     expect(exitCode).toBe(0);
     expect(Object.keys(JSON.parse(stdout)).sort()).toEqual(["app-expo", "cicd"]);
-  });
+  }, TIMEOUT);
 
-  test("build exports each environment with its own variables, and audit accepts the result", () => {
+  test("build exports each environment with its own variables, and audit checks the app's code and every export", () => {
     const build = hook("jive:cicd:build");
     expect(build.exitCode, build.stderr).toBe(0);
     for (const environment of LABELS) expect(labelsIn(environment)).toEqual([environment]);
-    const easJson = JSON.parse(readFileSync(join(FIXTURE_DIR, "eas.json"), "utf8"));
-    expect(Object.keys(easJson.build).sort()).toEqual(["production", "staging"]);
+    expect(Object.keys(Schema.decodeUnknownSync(EasJson)(readFixture("eas.json")).build).sort()).toEqual(["production", "staging"]);
     expect(readdirSync(FIXTURE_DIR)).not.toContain(GENERATED_APP_CONFIG_FILE);
-    expect(hook("jive:cicd:audit").exitCode).toBe(0);
+
+    const audit = hook("jive:cicd:audit");
+    expect(audit.exitCode, `${audit.stdout}${audit.stderr}`).toBe(0);
+    expect(audit.stderr).toContain("--noEmit -p tsconfig.json");
+    expect(audit.stderr).toContain("Every environment has a web export\n");
+    for (const environment of ["Staging", "Preview"]) rmSync(join(FIXTURE_DIR, "dist", "web", environment, "index.html"));
+    const incomplete = hook("jive:cicd:audit");
+    expect(incomplete.exitCode).toBe(1);
+    expect(incomplete.stderr).toEndWith("✗ No web export for Staging (dist/web/Staging/index.html), Preview (dist/web/Preview/index.html); run jive:cicd:build first\nerror: script \"jive:cicd:audit\" exited with code 1\n");
   }, TIMEOUT);
 
   test("deploy:plan plans a deploy to exactly one URL per environment and refuses an unknown one", () => {
@@ -71,25 +91,26 @@ describe("the hooks, run against test/fixture", () => {
     const unknown = hook("jive:cicd:deploy:plan", { JIVE_DEPLOY_ENVIRONMENT: "Elsewhere", JIVE_PIPELINE_CONTEXT: pullRequest });
     expect(unknown.exitCode).not.toBe(0);
     expect(unknown.stdout).toBe("");
-  });
+  }, TIMEOUT);
 
   test("Expo builds the generated config's universal links into the Android manifest and iOS entitlements", () => {
     // The fixture keeps domain null so no run of its pipeline could register a domain on its real EAS
     // project; this writes what build would generate for a domain on both platforms.
-    const fixture = JSON.parse(readFileSync(join(FIXTURE_DIR, "package.json"), "utf8"));
-    const config = Schema.decodeUnknownSync(AppExpoSchema)({
-      ...fixture.jive["app-expo"],
-      domain: "fixture.example.com",
-      native: { ...fixture.jive["app-expo"].native, platforms: ["ios", "android"] },
+    const config = Schema.decodeUnknownSync(Schema.fromJsonString(PackageJsonSchema))(readFixture("package.json")).jive[ABSTRACT_KEY];
+    const maybeLinking = nativeLinkingConfig({
+      ...config,
+      domain: Option.some("fixture.example.com"),
+      native: { ...config.native, platforms: ["ios", "android"] },
     });
     const generated = join(FIXTURE_DIR, GENERATED_APP_CONFIG_FILE);
-    writeFileSync(generated, renderAppConfig(Option.getOrThrow(nativeLinkingConfig(config))));
+    writeFileSync(generated, renderAppConfig(Option.getOrThrow(maybeLinking)));
     try {
       const result = Bun.spawnSync([join(FIXTURE_DIR, "node_modules", ".bin", "expo"), "config", "--json", "--type", "introspect"], { cwd: FIXTURE_DIR, stdout: "pipe", stderr: "pipe" });
       expect(result.exitCode, result.stderr.toString()).toBe(0);
-      const { modResults } = JSON.parse(result.stdout.toString())._internal;
-      const activity = modResults.android.manifest.manifest.application[0].activity[0];
-      expect(activity["intent-filter"].filter((filter: any) => filter.$?.["android:autoVerify"] === "true")).toEqual([{
+      const { modResults } = Schema.decodeUnknownSync(Introspection)(result.stdout.toString())._internal;
+      const mainActivity = pipe(modResults.android.manifest.manifest.application, Arr.head, Option.flatMap(({ activity }) => Arr.head(activity)), Option.getOrThrow);
+      const verified = mainActivity["intent-filter"].filter((filter) => JSON.stringify(filter).includes('"android:autoVerify":"true"'));
+      expect(verified).toEqual([{
         $: { "android:autoVerify": "true", "data-generated": "true" },
         action: [{ $: { "android:name": "android.intent.action.VIEW" } }],
         data: [{ $: { "android:scheme": "https", "android:host": "fixture.example.com" } }],
@@ -105,5 +126,5 @@ describe("the hooks, run against test/fixture", () => {
     const { exitCode, stderr } = hook("jive:cicd:deploy", { JIVE_DEPLOY_ENVIRONMENT: "Preview", JIVE_PIPELINE_CONTEXT: pullRequest });
     expect(exitCode).not.toBe(0);
     expect(stderr).toContain("EXPO_TOKEN is not set");
-  });
+  }, TIMEOUT);
 });

@@ -1,14 +1,13 @@
-import { Effect, Option, Schema, SchemaIssue, pipe } from "effect";
+import { Effect, Option, Schema, pipe } from "effect";
 import { HttpClient, HttpClientRequest } from "effect/http";
 import { effunct, implementing, type EffectGen } from "effective-modules";
 import { readExpoToken } from "../../common/expo-token";
+import { decodeValue } from "../../common/json";
 import { appExpoModules } from "../index";
 import { ExpoApiRejected, ExpoApiRequestFailed, type ExpoApiError, type IExpoApi } from "./interface";
 
 /** Where EAS CLI sends its GraphQL requests (`createGraphqlClient` in eas-cli 25.3.0). */
 export const EXPO_GRAPHQL_URL = "https://api.expo.dev/graphql";
-
-const formatSchemaError = SchemaIssue.makeFormatterDefault();
 
 /** A GraphQL response: `data`, `errors`, or both when part of an operation failed. */
 const Envelope = Schema.Struct({
@@ -43,10 +42,10 @@ export class ExpoApiImpl extends implementing(appExpoModules.ExpoApi).uses(HttpC
     );
     // Expo answers a refused operation with its reason in `errors`, sometimes under a 4xx status, so the body
     // is read before the status decides anything.
-    const body = yield* pipe(response.json, Effect.mapError(() => failed(`HTTP ${response.status} with a body that is not JSON`)));
     const envelope = yield* pipe(
-      Schema.decodeUnknownEffect(Envelope)(body),
-      Effect.mapError((e) => failed(`HTTP ${response.status} with a body that is not a GraphQL response:\n${formatSchemaError(e.issue)}`)),
+      response.json,
+      Effect.mapError(() => failed(`HTTP ${response.status} with a body that is not JSON`)),
+      Effect.flatMap(decodeValue({ schema: Envelope, wrongShape: (problem) => failed(`HTTP ${response.status} with a body that is not a GraphQL response:\n${problem}`) })),
     );
     if (Option.isSome(envelope.errors) && envelope.errors.value.length > 0) {
       return yield* new ExpoApiRejected({
@@ -59,9 +58,6 @@ export class ExpoApiImpl extends implementing(appExpoModules.ExpoApi).uses(HttpC
       });
     }
     if (Option.isNone(envelope.data)) return yield* failed(`HTTP ${response.status} with neither data nor errors`);
-    return yield* pipe(
-      Schema.decodeUnknownEffect(input.data, { onExcessProperty: "ignore" })(envelope.data.value),
-      Effect.mapError((e) => failed(`data of an unexpected shape:\n${formatSchemaError(e.issue)}`)),
-    );
+    return yield* decodeValue({ schema: input.data, wrongShape: (problem) => failed(`data of an unexpected shape:\n${problem}`) })(envelope.data.value);
   }
 }

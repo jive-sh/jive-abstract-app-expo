@@ -1,24 +1,11 @@
 import { describe, expect, test } from "bun:test";
-import { Option, Schema } from "effect";
+import { Option } from "effect";
 import type { PipelineContext } from "jive-abstract-library";
-import { AppExpoSchema, type AppExpoConfig } from "../public/manifest";
-import { Promotion, deployableEnvironments, deploymentId, planWebDeployment } from "./web-target";
+import { EXAMPLE_CONFIG } from "../public/example-app.test";
+import type { AppExpoConfig } from "../public/manifest";
+import { Promotion, deployableEnvironments, deploymentId, environmentSettings, planWebDeployment } from "./web-target";
 
-const decode = Schema.decodeUnknownSync(AppExpoSchema);
-
-function config(overrides: Record<string, unknown> = {}): AppExpoConfig {
-  return decode({
-    web: { subdomain: "my-app" },
-    domain: null,
-    native: { platforms: [], distribution: "internal" },
-    environments: {
-      Production: { web: "production", easEnvironment: "production", variables: { EXPO_PUBLIC_SERVER_URL: "https://api.example.com" } },
-      Staging: { web: { alias: "staging" }, easEnvironment: "preview", variables: {} },
-    },
-    preview: { easEnvironment: "preview", variables: {} },
-    ...overrides,
-  });
-}
+const WITHOUT_PREVIEW: AppExpoConfig = { ...EXAMPLE_CONFIG, preview: Option.none() };
 
 const sha = "1A2B3C4D5E6F708192a3b4c5d6e7f80912345678";
 const pullRequest: PipelineContext = {
@@ -31,36 +18,36 @@ const pullRequest: PipelineContext = {
 const manualRun: PipelineContext = { ...pullRequest, sourceBranch: "Feature/Some_Thing", event: { type: "DIRECT_WORKFLOW_RUN" } };
 
 describe("planWebDeployment", () => {
-  const plan = (environment: string, context: PipelineContext = pullRequest, overrides: Record<string, unknown> = {}) =>
-    planWebDeployment({ config: config(overrides), environment, context });
+  const plan = (environment: string, context: PipelineContext = pullRequest, config: AppExpoConfig = EXAMPLE_CONFIG) =>
+    planWebDeployment({ config, environment, context });
 
   test("production is promoted and served at the project's own subdomain", () => {
-    expect(Option.getOrThrow(plan("Production"))).toEqual({
+    expect(plan("Production")).toEqual(Option.some({
       id: "production-1a2b3c4d",
       promotion: Promotion.Production(),
       url: "https://my-app.expo.app/",
-    });
+    }));
   });
 
   test("production is served at the domain once one is configured", () => {
-    const configured = plan("Production", pullRequest, { domain: "example.com" });
-    expect(Option.getOrThrow(configured).url).toBe("https://example.com/");
+    const maybePlan = plan("Production", pullRequest, { ...EXAMPLE_CONFIG, domain: Option.some("example.com") });
+    expect(Option.getOrThrow(maybePlan).url).toBe("https://example.com/");
   });
 
   test("an aliased environment is served at <subdomain>--<alias>", () => {
-    expect(Option.getOrThrow(plan("Staging"))).toEqual({
+    expect(plan("Staging")).toEqual(Option.some({
       id: "alias-staging-1a2b3c4d",
       promotion: Promotion.Alias({ alias: "staging" }),
       url: "https://my-app--staging.expo.app/",
-    });
+    }));
   });
 
   test("a pull request preview is its own deployment per commit, with no alias", () => {
-    expect(Option.getOrThrow(plan("Preview"))).toEqual({
+    expect(plan("Preview")).toEqual(Option.some({
       id: "pr-42-1a2b3c4d",
       promotion: Promotion.None(),
       url: "https://my-app--pr-42-1a2b3c4d.expo.app/",
-    });
+    }));
   });
 
   test("a manual run's preview is named after its branch, as a DNS label", () => {
@@ -75,14 +62,19 @@ describe("planWebDeployment", () => {
   });
 
   test("an environment the package does not configure has no plan", () => {
-    expect(Option.isNone(plan("Elsewhere"))).toBe(true);
-    expect(Option.isNone(plan("Preview", pullRequest, { preview: null }))).toBe(true);
+    expect(plan("Elsewhere")).toEqual(Option.none());
+    expect(plan("Preview", pullRequest, WITHOUT_PREVIEW)).toEqual(Option.none());
   });
 });
 
 describe("deployableEnvironments", () => {
   test("lists configured environments, then Preview only when previews are configured", () => {
-    expect(deployableEnvironments(config()).map(({ name }) => name)).toEqual(["Production", "Staging", "Preview"]);
-    expect(deployableEnvironments(config({ preview: null })).map(({ name }) => name)).toEqual(["Production", "Staging"]);
+    expect(deployableEnvironments(EXAMPLE_CONFIG).map(({ name }) => name)).toEqual(["Staging", "Production", "Preview"]);
+    expect(deployableEnvironments(WITHOUT_PREVIEW).map(({ name }) => name)).toEqual(["Staging", "Production"]);
+  });
+
+  test("each has its own settings, and an environment the package lacks has none", () => {
+    expect(environmentSettings(EXAMPLE_CONFIG, "Preview")).toEqual(Option.some({ easEnvironment: "preview", variables: { EXPO_PUBLIC_LABEL: "Preview" } }));
+    expect(environmentSettings(WITHOUT_PREVIEW, "Preview")).toEqual(Option.none());
   });
 });

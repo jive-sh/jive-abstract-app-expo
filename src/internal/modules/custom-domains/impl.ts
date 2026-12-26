@@ -75,14 +75,14 @@ function toCustomDomain(domain: Schema.Schema.Type<typeof WorkerCustomDomain>): 
 
 export class CustomDomainsImpl extends implementing(appExpoModules.CustomDomains).uses(appExpoModules.ExpoApi) implements ICustomDomains {
   *ensure({ projectId, hostname }: { readonly projectId: string; readonly hostname: string }): EffectGen<{ readonly change: CustomDomainChange; readonly domain: CustomDomain }, string> {
-    const existing = yield* this.find(projectId);
-    if (Option.isSome(existing) && existing.value.hostname.toLowerCase() === hostname) {
-      return { change: CustomDomainChange.Refreshed(), domain: yield* this.refresh(existing.value.id) };
+    const maybeExisting = yield* this.find(projectId);
+    if (Option.isSome(maybeExisting) && maybeExisting.value.hostname.toLowerCase() === hostname) {
+      return { change: CustomDomainChange.Refreshed(), domain: yield* this.refresh(maybeExisting.value.id) };
     }
-    if (Option.isSome(existing)) yield* this.delete(existing.value.id);
+    if (Option.isSome(maybeExisting)) yield* this.delete(maybeExisting.value.id);
     const domain = yield* this.register(projectId, hostname);
     return {
-      change: Option.isSome(existing) ? CustomDomainChange.Replaced({ previousHostname: existing.value.hostname }) : CustomDomainChange.Registered(),
+      change: Option.isSome(maybeExisting) ? CustomDomainChange.Replaced({ previousHostname: maybeExisting.value.hostname }) : CustomDomainChange.Registered(),
       domain,
     };
   }

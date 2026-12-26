@@ -1,11 +1,10 @@
-import { Effect, FileSystem, Option, Schema, SchemaIssue, pipe } from "effect";
+import { Effect, FileSystem, Option, Schema, pipe } from "effect";
 import { implementing, type EffectGen } from "effective-modules";
 import { resolve } from "node:path";
+import { decodeJsonText } from "../../common/json";
 import { DYNAMIC_APP_CONFIG_FILES, GENERATED_APP_CONFIG_FILE, GENERATED_APP_CONFIG_MARKER } from "../../linking/app-config";
 import { appExpoModules } from "../index";
 import type { AppConfig, IExpo } from "./interface";
-
-const formatSchemaError = SchemaIssue.makeFormatterDefault();
 
 const RuntimeVersion = Schema.Union([
   Schema.NonEmptyString,
@@ -35,16 +34,14 @@ export class ExpoImpl extends implementing(appExpoModules.Expo).uses(appExpoModu
       cwd: process.cwd(),
       env: {},
     });
-    const json = yield* Effect.try({
-      try: () => JSON.parse(stdout) as unknown,
-      catch: (e) => `expo config printed something other than JSON: ${(e as Error).message}`,
+    const config = yield* decodeJsonText({
+      schema: ExpoConfigJson,
+      text: stdout,
+      notJson: (reason) => `expo config printed something other than JSON: ${reason}`,
+      wrongShape: (problem) => `The app's Expo config is not usable:\n${problem}`,
     });
-    const config = yield* pipe(
-      Schema.decodeUnknownEffect(ExpoConfigJson, { onExcessProperty: "ignore" })(json),
-      Effect.catchTag("SchemaError", (e) => Effect.fail(`The app's Expo config is not usable:\n${formatSchemaError(e.issue)}`)),
-    );
 
-    const runtimeVersion = yield* Option.match(config.runtimeVersion, {
+    const maybeRuntimeVersion = yield* Option.match(config.runtimeVersion, {
       onNone: () => Effect.succeed(Option.none<string>()),
       onSome: (value) => typeof value === "string"
         ? Effect.succeed(Option.some(value))
@@ -58,7 +55,7 @@ export class ExpoImpl extends implementing(appExpoModules.Expo).uses(appExpoModu
       version: config.version,
       owner: config.owner,
       projectId: pipe(config.extra, Option.flatMap((extra) => extra.eas), Option.flatMap((eas) => eas.projectId)),
-      runtimeVersion,
+      runtimeVersion: maybeRuntimeVersion,
       updatesUrl: pipe(config.updates, Option.flatMap((updates) => updates.url)),
       androidPackage: pipe(config.android, Option.flatMap((android) => android.package)),
       iosBundleIdentifier: pipe(config.ios, Option.flatMap((ios) => ios.bundleIdentifier)),
@@ -74,7 +71,7 @@ export class ExpoImpl extends implementing(appExpoModules.Expo).uses(appExpoModu
     });
   }
 
-  *writeGeneratedConfig(source: Option.Option<string>): EffectGen<void, string> {
+  *writeGeneratedConfig(maybeSource: Option.Option<string>): EffectGen<void, string> {
     const fs = this.getDependency(FileSystem.FileSystem);
     const generatedPath = resolve(process.cwd(), GENERATED_APP_CONFIG_FILE);
     const isGenerated = (path: string) => pipe(
@@ -90,7 +87,7 @@ export class ExpoImpl extends implementing(appExpoModules.Expo).uses(appExpoModu
       if (exists && !(path === generatedPath && (yield* isGenerated(path)))) ownConfigs.push(file);
     }
 
-    if (Option.isNone(source)) {
+    if (Option.isNone(maybeSource)) {
       const stale = yield* pipe(fs.exists(generatedPath), Effect.mapError((e) => `Cannot check for ${generatedPath}: ${e.message}`));
       if (stale && !ownConfigs.includes(GENERATED_APP_CONFIG_FILE)) {
         yield* pipe(fs.remove(generatedPath), Effect.mapError((e) => `Cannot remove ${generatedPath}: ${e.message}`));
@@ -100,7 +97,7 @@ export class ExpoImpl extends implementing(appExpoModules.Expo).uses(appExpoModu
     if (ownConfigs.length > 0) {
       return yield* Effect.fail(`The app has its own ${ownConfigs.join(", ")}, but this abstract configures universal links by generating ${GENERATED_APP_CONFIG_FILE}, and Expo reads only one dynamic config (https://docs.expo.dev/workflow/configuration/). Move its settings into app.json.`);
     }
-    yield* pipe(fs.writeFileString(generatedPath, source.value), Effect.mapError((e) => `Cannot write ${generatedPath}: ${e.message}`));
+    yield* pipe(fs.writeFileString(generatedPath, maybeSource.value), Effect.mapError((e) => `Cannot write ${generatedPath}: ${e.message}`));
   }
 
   /** The app's own Expo CLI: the version its `expo` dependency pins, as Expo requires. */

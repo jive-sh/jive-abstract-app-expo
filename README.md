@@ -27,8 +27,12 @@ Its CLI is `jive-app-expo`, so the target command for a new app is `jive create 
   `expo install --check` accepts for the template's `expo`.
 - `tamagui.config.ts`: Tamagui's default configuration (`@tamagui/config/v6`), with its light and dark themes.
 - `src/App.tsx`: `TamaguiProvider` at the root, its theme light or dark as the phone or browser is set
-  (`useColorScheme`, with `userInterfaceStyle: "automatic"` in `app.json`).
+  (`useColorScheme`, with `userInterfaceStyle: "automatic"` in `app.json`). `effect` is a dependency of the app: React
+  Native can answer null for the setting, which the app reads as an Effect `Option`. It imports `effect/Option`, not
+  `effect`, since Metro bundles every module an import reaches: with `import { Option } from "effect"` the new app's web
+  bundle is 2.8 MB, and by path it is 1.3 MB.
 - `src/HomeScreen.tsx`: a sample screen built from Tamagui components.
+- `tsconfig.json`: Expo's own settings with this package's on top ([What the audit needs](#what-the-audit-needs)).
 
 The app keeps Expo's default Metro config, with no Tamagui compiler. Tamagui resolves every style at runtime, and its
 Metro plugin (`@tamagui/metro-plugin` 3.3.3) turns off the runtime's CSS on the web, expecting a generated stylesheet
@@ -36,8 +40,8 @@ from `tamagui generate`: with the plugin alone, `expo export --platform web` dra
 
 The new app is web-only (`native.platforms: []`) and names no EAS project. Its README lists what to set before the
 first deploy (`eas init`, the `EXPO_TOKEN` secret) and before turning on Android or iOS. `test/template.test.ts`
-renders the template the way `jive create` does, installs it, type-checks it and runs its build hook, so a template
-that stops building fails this package's audit.
+renders the template the way `jive create` does, installs it and runs its build and audit hooks, so a template that stops
+building or passing its own audit fails this package's audit.
 
 ## Vocabulary
 
@@ -71,7 +75,7 @@ that stops building fails this package's audit.
     "dev": "jive-app-expo dev"
   },
   "dependencies": { "expo": "~58.0.19" },
-  "devDependencies": { "eas-cli": "^25.3.0", "jive-abstract-app-expo": "^0.3.0" },
+  "devDependencies": { "@types/bun": "^1.5.0", "eas-cli": "^25.3.0", "jive-abstract-app-expo": "^0.11.0", "typescript": "~6.0.3" },
   "jive": {
     "cicd": {
       "deploy": { "verb": "Deploy to", "branches": { "main": ["Staging", "Production"] }, "previews": true, "sequentially": true },
@@ -139,13 +143,55 @@ EAS project, which EAS CLI reads from the environment
 role is enough to create the project with `eas init` and to deploy, though not to set the project's icon
 (checked with eas-cli 25.3.0).
 
+## What the audit needs
+
+The audit checks the app's own code before it checks the web exports. It runs
+[jive-abstract-library's audit](https://github.com/jive-sh/jive-abstract-library#the-shared-lint-and-format-settings): the
+type check, the tests (`bun test`), the lint that bans `null` and `undefined`, and the format check. An app needs:
+
+- a `tsconfig.json` that puts this package's settings on top of the ones its Expo version ships, and `@types/bun`, which
+  they name:
+
+```json
+{ "extends": ["expo/tsconfig.base", "jive-abstract-app-expo/tsconfig.package.json"] }
+```
+
+  [`tsconfig.package.json`](tsconfig.package.json) is jive-abstract-library's strict settings with the browser's types, and
+  covers every TypeScript file of the app. It leaves out `noPropertyAccessFromIndexSignature`, because Expo puts a variable's
+  value into the app only where the code says `process.env.EXPO_PUBLIC_NAME`, and that option asks for
+  `process.env["EXPO_PUBLIC_NAME"]`, which Expo
+  [doesn't support](https://docs.expo.dev/guides/environment-variables/#how-to-read-from-environment-variables).
+- `effect` in its dependencies, for `Option`.
+- its code formatted with the library's settings. The audit names each file that isn't, and prints the command that formats
+  them.
+- in a Bun workspace, `"preserveSymlinks": false` in its `compilerOptions`. Bun installs a workspace's packages
+  [isolated](https://bun.com/docs/pm/isolated-installs), as links that TypeScript must follow to find Bun's types. The audit
+  fails without it, saying so. An app installed on its own, as its pipeline installs it, doesn't need it.
+
+React and React Native take and give null in a few places. None of them needs an exception:
+
+| Place | Write |
+| --- | --- |
+| A component, `renderItem` or `fallback` that draws nothing | `<></>` |
+| A ref to what React drew | `const maybeInput = useRef(Option.none<ComponentRef<typeof TextInput>>())` and `ref={(input) => { maybeInput.current = Option.fromNullOr(input); }}` |
+| A ref object, for a library that takes one | `const [ref] = useState(() => createRef<ComponentRef<typeof View>>())`, read with `Option.fromNullOr(ref.current)` |
+| An optional prop | `{...Option.match(maybeLabel, { onNone: () => ({}), onSome: (accessibilityLabel) => ({ accessibilityLabel }) })}` |
+| `children: ReactNode` | `children: NonNullable<ReactNode>` |
+| A context with no value yet | `createContext(Option.none<Session>())` |
+| An effect with nothing to clean up on one of its paths | `return () => {};` on that path |
+| A hook that can answer null | `Option.fromNullOr(useColorScheme())` |
+| A variable of the environment, which Expo types `any` | `Option.liftPredicate(Predicate.isString)(process.env.EXPO_PUBLIC_NAME)` |
+
+An app moving from a version before 0.11.0, whose audit checked only the web exports, passes once its code follows these. Its
+`jive:cicd:audit` script then needs no `tsc` or `bun test` of its own before `jive-app-expo cicd audit`.
+
 ## What each hook does
 
 | Hook | Behavior |
 | --- | --- |
 | `get-config` | Prints the validated `jive` block as JSON. |
 | `build` | Writes `app.config.cjs` when a domain and native platforms are set (and removes one an earlier build wrote otherwise), checks `package.json` and the Expo config, writes `eas.json` when native platforms are on, and runs `expo export --platform web` once per environment into `dist/web/<environment>`, with that environment's variables. It never contacts EAS. |
-| `audit` | Checks every environment has a web export. Replace this script to run the app's own tests. |
+| `audit` | Type-checks, tests, lints and format-checks the app's own code ([What the audit needs](#what-the-audit-needs)). Then checks every environment has a web export. An app with other checks, such as browser tests, runs them after it: `jive-app-expo cicd audit && <the other>`. |
 | `deploy:plan` | Plans a deploy (`{"deploy":true,"url":…}`) to the environment's web URL, derived from configuration alone (table below). |
 | `upload-artifacts` | Nothing; the pipeline's artifact already carries `dist/`. |
 | `deploy` | In order: for each native platform, runs `eas build` if no build of the environment's profile exists for the runtime version; with `"distribution": "internal"`, waits for that build to finish, proves in an Android emulator that a new Android build upgrades the one `install-links.json` names today (below), and writes `install-links.json` into the export; with a domain, writes the domain's `.well-known` files into the export; runs `eas deploy` for the export and fails if EAS reports a URL other than the one `deploy:plan` printed; for production with a domain, registers it on the EAS project and reports its DNS records; last, runs `eas update` to the environment's channel for each native platform, bundling into `dist/eas-update` so the other environments' web exports survive. Previews skip the native steps. |
@@ -221,8 +267,10 @@ The team ID and fingerprints come from EAS's credentials service, read through E
 same token (the `iosAppCredentials` and `androidAppCredentials` queries `eas credentials` runs; only the
 fingerprint and team ID are requested, never a keystore or password). Native builds start before the web
 upload, because a project's first `eas build` generates its Android keystore. So the first release already
-carries the fingerprint. A file whose identity EAS doesn't hold yet is left out with a warning: iOS has no
-team ID until its credentials are set up, and an Android keystore appears with the first build.
+carries the fingerprint. A file whose identity EAS doesn't report is left out with a warning that says which of two things
+is the case: EAS holds nothing for the app yet (iOS has no credentials until they are set up, and an Android keystore
+appears with the first build), or it holds a keystore without a fingerprint or credentials without a team. A keystore
+without a fingerprint beside others with one is left out of `assetlinks.json`, with a warning too.
 
 ## Install links
 
@@ -318,8 +366,10 @@ logs the time of each download, the emulator's install and boot, and the whole c
 ## How it is tested
 
 This repository is a library: its own pipeline publishes it to npm and never deploys to Expo. `bun run
-jive:cicd:audit` runs every check: `tsc`, the unit tests, then the hook tests on the fixture. Its tests run
-everything up to the point of contacting EAS:
+jive:cicd:audit` installs the fixture app's dependencies, then runs
+[jive-abstract-library's audit](https://github.com/jive-sh/jive-abstract-library#the-shared-lint-and-format-settings) on this
+package: the type check, the tests, the lint and the format check. Its tests run everything up to the point of contacting
+EAS:
 
 - Unit tests (`src/**/*.test.ts`) cover the manifest rules, URL and id derivation, the generated `eas.json`
   and `app.config.cjs` (evaluated the way Expo calls it), the `.well-known` files, the deploy sequence against
@@ -331,12 +381,20 @@ everything up to the point of contacting EAS:
   `aapt2` output recorded from @jive-sh/app's runtime 0.8.0 APK, reading the served `install-links.json` against a fake HTTP client, and the custom domain
   and credentials modules against a fake Expo API answering in the shapes of eas-cli 25.3.0's generated GraphQL
   types.
+- `test/hook-calls.test.ts` runs every hook as the pipeline does, each as its own process, with `eas`, `expo`, `sudo`, the
+  Android SDK's tools and the network replaced by fakes. It pins every request and command in order, with its credentials,
+  the files each deploy uploads, what the log says, and where a run stops when a step fails.
 - `test/hooks.test.ts` runs `get-config`, `build`, `audit` and `deploy:plan` against the fixture app in
-  `test/fixture`, and checks each environment's bundle carries only its own variables. It also writes the
+  `test/fixture`, and checks each environment's bundle carries only its own variables, and that the audit names an
+  environment whose export is missing. It also writes the
   config `build` generates for a domain and checks, with the fixture's own Expo CLI
   (`expo config --type introspect`), that the Android manifest gets the verified intent filter and the iOS
   entitlements the associated domain. The fixture keeps `domain: null`, because it is linked to a real
   EAS project.
+
+- `test/template.test.ts` makes a new app from the template, installs it, builds it and runs its audit, which passes it as
+  created and refuses a null, an `Option` whose name doesn't start with `maybe`, a value that can be null and an
+  unformatted file.
 
 What only an app's own pipeline can test, against its real EAS project: that EAS accepts the token and
 serves each deployment at the predicted URL, the first production promotion, the native build itself, the

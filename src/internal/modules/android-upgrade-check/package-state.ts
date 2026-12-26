@@ -1,4 +1,5 @@
-import { Option } from "effect";
+import { Option, Result } from "effect";
+import { firstGroup } from "./first-group";
 
 /**
  * Whether `name` is an Android application id as Android Studio documents it: at least two dot-separated segments, each
@@ -17,14 +18,19 @@ export interface InstalledPackageState {
 }
 
 /**
- * The installed package's version code and first-install time from `dumpsys package` output, or None when the
- * package isn't installed. The first match is the installed package's own section, which dumpsys prints first.
+ * The installed package's version code and first-install time from `dumpsys package` output. The first match is the
+ * installed package's own section, which dumpsys prints first. Fails with what is wrong with the package: output with
+ * neither value is a package that isn't installed, and output with one of them is a record this can't read.
  */
-export function installedPackageState(dumpsys: string): Option.Option<InstalledPackageState> {
-  const versionCode = /\bversionCode=(\d+)/.exec(dumpsys)?.[1];
-  const firstInstallTime = /\bfirstInstallTime=([^\r\n]+)/.exec(dumpsys)?.[1]?.trim();
-  if (versionCode === undefined || firstInstallTime === undefined) return Option.none();
-  return Option.some({ versionCode, firstInstallTime });
+export function installedPackageState(dumpsys: string): Result.Result<InstalledPackageState, string> {
+  const maybeVersionCode = firstGroup(dumpsys, /\bversionCode=(\d+)/);
+  const maybeFirstInstallTime = Option.map(firstGroup(dumpsys, /\bfirstInstallTime=([^\r\n]+)/), (time) => time.trim());
+  if (Option.isSome(maybeVersionCode) && Option.isSome(maybeFirstInstallTime)) {
+    return Result.succeed({ versionCode: maybeVersionCode.value, firstInstallTime: maybeFirstInstallTime.value });
+  }
+  if (Option.isSome(maybeVersionCode)) return Result.fail("has an install record without a first-install time");
+  if (Option.isSome(maybeFirstInstallTime)) return Result.fail("has an install record without a version code");
+  return Result.fail("is not installed on the emulator");
 }
 
 /** The crash reports in `adb logcat -b crash -d` output that came from `packageName`'s process. */

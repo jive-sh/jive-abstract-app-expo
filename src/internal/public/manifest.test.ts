@@ -1,113 +1,117 @@
 import { describe, expect, test } from "bun:test";
 import { Option, Schema } from "effect";
-import { CicdSchema } from "jive-abstract-library";
-import { ABSTRACT_KEY, AppExpoSchema, PackageJsonSchema, crossFieldErrors } from "./manifest";
+import type { CicdConfig } from "jive-abstract-library";
+import { EXAMPLE_CONFIG, exampleApp } from "./example-app.test";
+import { ABSTRACT_KEY, AppExpoSchema, PackageJsonSchema, crossFieldErrors, type AppExpoConfig, type EnvironmentConfig } from "./manifest";
 
-const cicd = (branches: Record<string, ReadonlyArray<string>>, previews: boolean) => Schema.decodeUnknownSync(CicdSchema)({
-  deploy: { verb: "Deploy to", branches, previews, sequentially: true },
-  runsOnPullRequests: true,
-  runsOn: "ubuntu-latest",
-  requiredSecrets: ["EXPO_TOKEN"],
-});
-
-const appExpo = (input: Record<string, unknown>) => Schema.decodeUnknownSync(AppExpoSchema)({
-  web: { subdomain: "my-app" },
-  domain: null,
-  native: { platforms: ["android"], distribution: "internal" },
-  environments: {},
-  preview: null,
-  ...input,
-});
-
-const production = { web: "production", easEnvironment: "production", variables: {} };
+/** The `app-expo` block as package.json holds it, each field as its JSON text, so a test can write a field's null. */
+const FIELDS = {
+  web: '{ "subdomain": "my-app" }',
+  domain: "null",
+  native: '{ "platforms": ["android"], "distribution": "internal" }',
+  environments: "{}",
+  preview: "null",
+};
+const decodeText = Schema.decodeUnknownSync(Schema.fromJsonString(AppExpoSchema));
+const decode = (fields: Readonly<Record<string, string>>) =>
+  decodeText(`{${Object.entries({ ...FIELDS, ...fields }).map(([name, text]) => `"${name}": ${text}`).join(", ")}}`);
 
 describe("AppExpoSchema", () => {
-  test("rejects a variable Expo would not inline", () => {
-    expect(() => appExpo({ environments: { Production: { ...production, variables: { SERVER_URL: "x" } } } })).toThrow();
+  test("reads a null domain and preview as none", () => {
+    expect(decode({})).toEqual({
+      web: { subdomain: "my-app" },
+      domain: Option.none(),
+      native: { platforms: ["android"], distribution: "internal" },
+      environments: {},
+      preview: Option.none(),
+    });
+  });
+
+  test("rejects a variable Expo would not inline, and takes those it would", () => {
+    const environments = (name: string) => `{ "Production": { "web": "production", "easEnvironment": "production", "variables": { "${name}": "x" } } }`;
+    expect(() => decode({ environments: environments("SERVER_URL") })).toThrow("only EXPO_PUBLIC_ variables are inlined into the app");
+    expect(Object.keys(decode({ environments: environments("EXPO_PUBLIC_SERVER_URL") }).environments)).toEqual(["Production"]);
   });
 
   test("rejects a subdomain or alias EAS would rewrite", () => {
-    expect(() => appExpo({ web: { subdomain: "My_App" } })).toThrow();
-    expect(() => appExpo({ environments: { Staging: { ...production, web: { alias: "Staging" } } } })).toThrow();
+    expect(() => decode({ web: '{ "subdomain": "My_App" }' })).toThrow();
+    expect(() => decode({ environments: '{ "Staging": { "web": { "alias": "Staging" }, "easEnvironment": "preview", "variables": {} } }' })).toThrow();
   });
 
   test("takes a domain only as a bare lowercase hostname", () => {
-    expect(appExpo({ domain: "app.example.com" }).domain).toEqual(Option.some("app.example.com"));
+    expect(decode({ domain: '"app.example.com"' }).domain).toEqual(Option.some("app.example.com"));
     for (const domain of ["https://app.example.com", "app.example.com/", "App.Example.com", "localhost", "app.example.com:443", ""]) {
-      expect(() => appExpo({ domain })).toThrow();
+      expect(() => decode({ domain: JSON.stringify(domain) })).toThrow();
     }
   });
 
   test("rejects an EAS environment eas.json cannot name", () => {
-    expect(() => appExpo({ environments: { Production: { ...production, easEnvironment: "staging" } } })).toThrow();
+    expect(() => decode({ environments: '{ "Production": { "web": "production", "easEnvironment": "staging", "variables": {} } }' })).toThrow();
   });
 });
 
 describe("crossFieldErrors", () => {
+  const production: EnvironmentConfig = { web: "production", easEnvironment: "production", variables: {} };
+  const aliased = (alias: string): EnvironmentConfig => ({ ...production, web: { alias } });
+
+  const { cicd } = exampleApp(EXAMPLE_CONFIG).jive;
+  const deploying = (...environments: readonly [string, ...ReadonlyArray<string>]): CicdConfig =>
+    ({ ...cicd, deploy: { ...cicd.deploy, branches: { main: environments }, previews: false } });
+  const ANDROID: AppExpoConfig = { ...EXAMPLE_CONFIG, native: { platforms: ["android"], distribution: "internal" }, preview: Option.none() };
+  const configuring = (environments: AppExpoConfig["environments"]): AppExpoConfig => ({ ...ANDROID, environments });
+  const PRODUCTION = configuring({ Production: production });
+
   test("accepts a manifest whose environments match its branches", () => {
-    expect(crossFieldErrors(cicd({ main: ["Production"] }, false), appExpo({ environments: { Production: production } }))).toEqual([]);
+    expect(crossFieldErrors(deploying("Production"), PRODUCTION)).toEqual([]);
   });
 
   test("names every environment deployed but not configured, and configured but not deployed", () => {
-    const errors = crossFieldErrors(cicd({ main: ["Production", "Staging"] }, false), appExpo({ environments: { Production: production, Old: { ...production, web: { alias: "old" } } } }));
-    expect(errors).toHaveLength(2);
-    expect(errors.join("\n")).toContain('"Staging"');
-    expect(errors.join("\n")).toContain('"Old"');
+    expect(crossFieldErrors(deploying("Production", "Staging"), configuring({ Production: production, Old: aliased("old") }))).toEqual([
+      'cicd.deploy.branches deploys "Staging", which has no entry in jive.app-expo.environments',
+      'jive.app-expo.environments has "Old", which no branch in cicd.deploy.branches deploys',
+    ]);
   });
 
   test("requires the preview block exactly when previews are on", () => {
-    const environments = { Production: production };
-    expect(crossFieldErrors(cicd({ main: ["Production"] }, true), appExpo({ environments }))).toHaveLength(1);
-    expect(crossFieldErrors(cicd({ main: ["Production"] }, false), appExpo({ environments, preview: { easEnvironment: "preview", variables: {} } }))).toHaveLength(1);
+    const production = deploying("Production");
+    expect(crossFieldErrors({ ...production, deploy: { ...production.deploy, previews: true } }, PRODUCTION))
+      .toEqual(["cicd.deploy.previews is true, so jive.app-expo.preview must be set"]);
+    expect(crossFieldErrors(production, { ...PRODUCTION, preview: EXAMPLE_CONFIG.preview }))
+      .toEqual(["cicd.deploy.previews is false, so jive.app-expo.preview must be null"]);
   });
 
   test("requires a production environment for the domain to serve", () => {
-    const domain = "app.example.com";
-    const staging = { ...production, web: { alias: "staging" } };
-    expect(crossFieldErrors(cicd({ main: ["Staging"] }, false), appExpo({ domain, environments: { Staging: staging } })).join("\n")).toContain("domain serves production");
-    expect(crossFieldErrors(cicd({ main: ["Production"] }, false), appExpo({ domain, environments: { Production: production } }))).toEqual([]);
+    const onDomain = (config: AppExpoConfig): AppExpoConfig => ({ ...config, domain: Option.some("app.example.com") });
+    expect(crossFieldErrors(deploying("Staging"), onDomain(configuring({ Staging: aliased("staging") }))))
+      .toEqual(['jive.app-expo.domain serves production, so one environment must have "web": "production"']);
+    expect(crossFieldErrors(deploying("Production"), onDomain(PRODUCTION))).toEqual([]);
   });
 
   test("allows one production environment and one environment per alias", () => {
-    const errors = crossFieldErrors(cicd({ main: ["A", "B", "C", "D"] }, false), appExpo({
-      environments: {
-        A: production,
-        B: production,
-        C: { ...production, web: { alias: "same" } },
-        D: { ...production, web: { alias: "same" } },
-      },
-    }));
-    expect(errors).toHaveLength(2);
+    expect(crossFieldErrors(deploying("A", "B", "C", "D"), configuring({ A: production, B: production, C: aliased("same"), D: aliased("same") }))).toEqual([
+      'Only one environment can be served as production; "A", "B" all are',
+      'Alias "same" is used by "C", "D"; each environment needs its own',
+    ]);
+  });
+
+  test("requires the Expo token among the secrets the pipeline passes to the hooks", () => {
+    expect(crossFieldErrors({ ...deploying("Production"), requiredSecrets: ["NPM_TOKEN"] }, PRODUCTION).join("\n")).toContain('cicd.requiredSecrets must include "EXPO_TOKEN"');
+  });
+
+  test("rejects environments that share a native channel or cannot name one, for an app with native platforms", () => {
+    const sharing = configuring({ Staging: aliased("a"), staging: aliased("b"), "My Env": aliased("c") });
+    expect(crossFieldErrors(deploying("Staging", "staging", "My Env"), sharing)).toEqual([
+      '"My Env" cannot name an EAS Update channel: in lowercase it must match ^[a-z\\d][a-z\\d._-]*$',
+      '"Staging", "staging" would share the EAS Update channel "staging"',
+    ]);
+    expect(crossFieldErrors(deploying("Staging", "staging", "My Env"), { ...sharing, native: EXAMPLE_CONFIG.native })).toEqual([]);
   });
 });
 
-describe("the rendered package.schema.json", () => {
-  test("describes each environment's fields, so the editor checks them as they are typed", () => {
-    const document = Schema.toJsonSchemaDocument(PackageJsonSchema);
-    const appExpo = (document.schema as any).properties.jive.properties[ABSTRACT_KEY].properties;
-    expect(Object.keys(appExpo.environments.additionalProperties.properties).sort()).toEqual(["easEnvironment", "variables", "web"]);
-    expect(appExpo.environments.additionalProperties.properties.variables.propertyNames.pattern).toBe("^EXPO_PUBLIC_[A-Z0-9_]+$");
-  });
+test("the rendered package.schema.json describes each environment's fields, so the editor checks them as they are typed", () => {
+  const { schema } = Schema.toJsonSchemaDocument(PackageJsonSchema);
+  expect(schema).toMatchObject({ properties: { jive: { properties: { [ABSTRACT_KEY]: { properties: { environments: { additionalProperties: {
+    required: ["web", "easEnvironment", "variables"],
+    properties: { variables: { propertyNames: { pattern: "^EXPO_PUBLIC_[A-Z0-9_]+$" } } },
+  } } } } } } } });
 });
-
-describe("the Expo token", () => {
-  test("must be among the secrets the pipeline passes to the hooks", () => {
-    const withoutToken = { ...cicd({ main: ["Production"] }, false), requiredSecrets: ["NPM_TOKEN"] };
-    expect(crossFieldErrors(withoutToken, appExpo({ environments: { Production: production } })).join("\n")).toContain('"EXPO_TOKEN"');
-  });
-});
-
-describe("native channel names", () => {
-  test("rejects environments that share a channel or cannot name one", () => {
-    const errors = crossFieldErrors(cicd({ main: ["Staging", "staging", "My Env"] }, false), appExpo({
-      environments: {
-        Staging: { ...production, web: { alias: "a" } },
-        staging: { ...production, web: { alias: "b" } },
-        "My Env": { ...production, web: { alias: "c" } },
-      },
-    }));
-    expect(errors.join("\n")).toContain('share the EAS Update channel "staging"');
-    expect(errors.join("\n")).toContain('"My Env" cannot name an EAS Update channel');
-  });
-});
-

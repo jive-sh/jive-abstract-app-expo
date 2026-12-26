@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { Option } from "effect";
+import { Option, Result } from "effect";
 import { apkPackageOf, defaultStringResourceOf } from "./apk-dump";
 
 /**
@@ -39,11 +39,14 @@ const resources = [
 ].join("\n");
 
 test("reads the application id and version code from aapt2's package line", () => {
-  expect(apkPackageOf(badging)).toEqual(Option.some({ packageName: "sh.jive.app", versionCode: "5" }));
+  expect(apkPackageOf(badging)).toEqual(Result.succeed({ packageName: "sh.jive.app", versionCode: "5" }));
 });
 
-test("output without a package line has no package", () => {
-  expect(apkPackageOf("ERROR: dump failed because no AndroidManifest.xml found")).toEqual(Option.none());
+test("says what the output lacks: the package line, or the name or version code in it", () => {
+  expect(apkPackageOf("ERROR: dump failed because no AndroidManifest.xml found")).toEqual(Result.fail("no package line"));
+  expect(apkPackageOf("package: versionCode='5' versionName='0.8.0'")).toEqual(Result.fail("a package line without a name"));
+  // What aapt2 prints for a manifest that declares no version code.
+  expect(apkPackageOf("package: name='sh.jive.app' versionCode='' versionName=''")).toEqual(Result.fail("a package line without a version code"));
 });
 
 test("reads a string resource's default value", () => {

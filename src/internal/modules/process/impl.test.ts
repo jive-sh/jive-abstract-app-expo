@@ -1,9 +1,12 @@
-import { expect, test } from "bun:test";
-import { Effect, Layer, pipe } from "effect";
+import { expect, test as buntest } from "bun:test";
+import { Effect, Layer, Logger, PlatformError, Sink, Stream, pipe } from "effect";
+import { ChildProcessSpawner } from "effect/process";
 import { BunChildProcessSpawner, BunFileSystem, BunPath } from "@effect/platform-bun";
-import { effunct } from "effective-modules";
+import { effectTests } from "../../common/test-support.test";
 import { appExpoModules } from "../index";
 import { ProcessImpl } from "./impl";
+
+const test = effectTests(buntest);
 
 const layer = pipe(
   ProcessImpl.Layer,
@@ -12,14 +15,43 @@ const layer = pipe(
   Layer.provide(BunPath.layer),
 );
 
-test("background reports the exit code of a command that exits on its own, as an emulator does when it can't start", async () => {
-  const exitCode = await Effect.runPromise(pipe(
-    effunct(function* () {
+test("background reports the exit code of a command that exits on its own, as an emulator does when it can't start", function* () {
+  const exitCode = yield* pipe(
+    Effect.gen(function* () {
       const started = yield* (yield* appExpoModules.Process).background({ command: "sh", args: ["-c", "exit 3"], cwd: process.cwd(), env: {} });
       return yield* started.exitCode;
-    })(),
+    }),
     Effect.scoped,
     Effect.provide(layer),
-  ));
+  );
   expect(exitCode).toBe(3);
+});
+
+test("background says so when it can no longer read what a command prints, instead of leaving the log silent", function* () {
+  const lost = PlatformError.systemError({ _tag: "Unknown", module: "ChildProcess", method: "stdout", description: "the pipe broke" });
+  const spawner = ChildProcessSpawner.make(() => Effect.succeed(ChildProcessSpawner.makeHandle({
+    pid: ChildProcessSpawner.ProcessId(1),
+    exitCode: Effect.never,
+    exitStatus: Effect.never,
+    isRunning: Effect.succeed(true),
+    kill: () => Effect.void,
+    stdin: Sink.drain,
+    stdout: Stream.fail(lost),
+    stderr: Stream.empty,
+    all: Stream.empty,
+    getInputFd: () => Sink.drain,
+    getOutputFd: () => Stream.empty,
+    unref: Effect.succeed(Effect.void),
+  })));
+  const logged: Array<string> = [];
+  yield* pipe(
+    Effect.gen(function* () {
+      yield* (yield* appExpoModules.Process).background({ command: "emulator", args: ["-avd", "x"], cwd: process.cwd(), env: {} });
+      while (logged.length === 0) yield* Effect.yieldNow;
+    }),
+    Effect.scoped,
+    Effect.provide(pipe(ProcessImpl.Layer, Layer.provide(Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, spawner)))),
+    Effect.provide(Logger.layer([Logger.make(({ logLevel, message }) => { logged.push(`${logLevel} ${String(message)}`); })])),
+  );
+  expect(logged).toEqual([`Warn Lost the output of emulator -avd x: ${lost.message}`]);
 });

@@ -28,4 +28,4 @@ export const layerLive = pipe(
   Layer.provideMerge(BunChildProcessSpawner.layer),
   Layer.provideMerge(BunFileSystem.layer),
   Layer.provideMerge(BunPath.layer),
-) satisfies Layer.Layer<any, any, never>;
+) satisfies Layer.Layer<never, unknown, never>;

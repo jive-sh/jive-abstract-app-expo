@@ -2,6 +2,7 @@ import { Duration, Effect, FileSystem, Option, Scope, pipe } from "effect";
 import { HttpClient, HttpClientRequest } from "effect/http";
 import { effunct, implementing, type EffectGen } from "effective-modules";
 import { join } from "node:path";
+import { environmentVariable } from "../../common/environment";
 import { appExpoModules } from "../index";
 import type { ProcessInput } from "../process/interface";
 import type { AndroidBuildApk, AndroidUpgrade, IAndroidUpgradeCheck } from "./interface";
@@ -67,11 +68,11 @@ export class AndroidUpgradeCheckImpl extends implementing(appExpoModules.Android
 
   private *proveInScope(input: AndroidUpgrade): EffectGen<void, string, Scope.Scope> {
     const startedAt = Date.now();
-    const androidHome = process.env["ANDROID_HOME"];
-    if (androidHome === undefined || androidHome === "") {
+    const maybeAndroidHome = environmentVariable("ANDROID_HOME");
+    if (Option.isNone(maybeAndroidHome)) {
       return yield* Effect.fail("ANDROID_HOME is not set, so there is no Android SDK to run the upgrade check's emulator with; GitHub's ubuntu runners set it");
     }
-    const tools = sdkTools(androidHome);
+    const tools = sdkTools(maybeAndroidHome.value);
     const { packageName, installed, upgrade } = input;
     // adb joins a `shell` command's arguments into one line the device's shell parses, so the package name, which
     // reaches that line, must be one Android itself would accept, and so free of anything the shell interprets.
@@ -130,9 +131,10 @@ export class AndroidUpgradeCheckImpl extends implementing(appExpoModules.Android
   /** Checks the APK is the app's and carries the runtime version, before any emulator starts; returns its version code. */
   private *checkUpgradeApk(input: { readonly tools: SdkTools; readonly apk: string; readonly packageName: string; readonly runtimeVersion: string }): EffectGen<string, string> {
     const { tools, apk } = input;
-    const maybePackage = apkPackageOf(yield* this.output({ command: tools.aapt2, args: ["dump", "badging", apk] }));
-    if (Option.isNone(maybePackage)) return yield* Effect.fail("aapt2 dump badging printed no package line for the new APK");
-    const { packageName, versionCode } = maybePackage.value;
+    const { packageName, versionCode } = yield* pipe(
+      Effect.fromResult(apkPackageOf(yield* this.output({ command: tools.aapt2, args: ["dump", "badging", apk] }))),
+      Effect.mapError((printed) => `aapt2 dump badging printed ${printed} for the new APK`),
+    );
     if (packageName !== input.packageName) return yield* Effect.fail(`the new APK is ${packageName}, not ${input.packageName}`);
     const maybeRuntimeVersion = defaultStringResourceOf({
       resources: yield* this.output({ command: tools.aapt2, args: ["dump", "resources", apk] }),
@@ -209,6 +211,10 @@ export class AndroidUpgradeCheckImpl extends implementing(appExpoModules.Android
     const crashes = crashesOf({ crashLog: yield* this.adb(tools, ["logcat", "-b", "crash", "-d"], "read the crash log"), packageName });
     if (crashes.length > 0) return yield* Effect.fail(`build ${build} crashed after launch:\n${crashes.join("\n")}`);
     const running = yield* this.dependencies.Process.result({ command: tools.adb, args: ["shell", "pidof", packageName], cwd: process.cwd(), env: {} });
+    // pidof itself says nothing when the app isn't running, so an error printed is adb failing to ask.
+    if (running.exitCode !== 0 && running.stderr.trim() !== "") {
+      return yield* Effect.fail(`The upgrade check could not see whether build ${build} is running: ${running.stderr.trim()}`);
+    }
     if (running.exitCode !== 0 || running.stdout.trim() === "") {
       return yield* Effect.fail(`build ${build} was not running ${Duration.format(SETTLE_TIME)} after its launch`);
     }
@@ -217,9 +223,10 @@ export class AndroidUpgradeCheckImpl extends implementing(appExpoModules.Android
 
   private *packageState(input: { readonly tools: SdkTools; readonly packageName: string }): EffectGen<InstalledPackageState, string> {
     const dumpsys = yield* this.adb(input.tools, ["shell", "dumpsys", "package", input.packageName], `read ${input.packageName}'s install record`);
-    const state = installedPackageState(dumpsys);
-    if (Option.isNone(state)) return yield* Effect.fail(`${input.packageName} is not installed on the emulator`);
-    return state.value;
+    return yield* pipe(
+      Effect.fromResult(installedPackageState(dumpsys)),
+      Effect.mapError((problem) => `${input.packageName} ${problem}`),
+    );
   }
 
   /** Runs adb against the one emulator; `step` says in the failure what the proof was doing. */

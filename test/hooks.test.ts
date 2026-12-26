@@ -3,7 +3,7 @@ import { Array as Arr, Option, Record, Schema, pipe } from "effect";
 import { currentEnvironment } from "jive-abstract-library";
 import { readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { GENERATED_APP_CONFIG_FILE, nativeLinkingConfig, renderAppConfig } from "../src/internal/linking/app-config";
+import { GENERATED_APP_CONFIG_FILE, renderAppConfig } from "../src/internal/linking/app-config";
 import { ABSTRACT_KEY, PackageJsonSchema } from "../src/internal/public/manifest";
 
 /**
@@ -127,13 +127,13 @@ describe("the hooks, run against test/fixture", () => {
       // The fixture keeps domain null so no run of its pipeline could register a domain on its real EAS
       // project; this writes what build would generate for a domain on both platforms.
       const config = Schema.decodeUnknownSync(Schema.fromJsonString(PackageJsonSchema))(readFixture("package.json")).jive[ABSTRACT_KEY];
-      const maybeLinking = nativeLinkingConfig({
+      const maybeAppConfig = renderAppConfig({
         ...config,
         domain: Option.some("fixture.example.com"),
         native: { ...config.native, platforms: ["ios", "android"] },
       });
       const generated = join(FIXTURE_DIR, GENERATED_APP_CONFIG_FILE);
-      writeFileSync(generated, renderAppConfig(Option.getOrThrow(maybeLinking)));
+      writeFileSync(generated, Option.getOrThrow(maybeAppConfig));
       try {
         const result = Bun.spawnSync([join(FIXTURE_DIR, "node_modules", ".bin", "expo"), "config", "--json", "--type", "introspect"], {
           cwd: FIXTURE_DIR,

@@ -133,7 +133,8 @@ The app's own Expo config (`app.json` or `app.config.*`) must also:
   `expo.ios.bundleIdentifier`.
 - With a domain and native platforms, have no `app.config.*` of its own: the build generates
   `app.config.cjs`, and Expo reads only one dynamic config. Keep `app.config.cjs` out of `.gitignore` too (it
-  must reach EAS Build, which uploads only files git doesn't ignore) and out of commits (every build rewrites it).
+  must reach EAS Build, which uploads only files git doesn't ignore) and out of commits (every build rewrites it). The
+  audit reads it like the app's own files, and it passes.
 
 `build` checks all of these, so a pull request fails on a missing setting before anything merges.
 
@@ -394,7 +395,9 @@ EAS:
 
 - `test/template.test.ts` makes a new app from the template, installs it, builds it and runs its audit, which passes it as
   created and refuses a null, an `Option` whose name doesn't start with `maybe`, a value that can be null and an
-  unformatted file.
+  unformatted file. It then gives the app a domain and native platforms, builds it again, and checks that
+  `app.config.cjs` is the only file the build writes that git doesn't ignore, and that the audit passes, with that file and
+  with the one for iOS alone, Android alone and both, each for a short, a usual and the longest possible domain.
 
 What only an app's own pipeline can test, against its real EAS project: that EAS accepts the token and
 serves each deployment at the predicted URL, the first production promotion, the native build itself, the

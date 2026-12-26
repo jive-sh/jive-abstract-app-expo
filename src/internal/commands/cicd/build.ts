@@ -1,6 +1,6 @@
 import { Effect, Option } from "effect";
 import { appConfigErrors } from "../../eas-project/requirements";
-import { GENERATED_APP_CONFIG_FILE, nativeLinkingConfig, renderAppConfig } from "../../linking/app-config";
+import { GENERATED_APP_CONFIG_FILE, renderAppConfig } from "../../linking/app-config";
 import { deployableEnvironments } from "../../hosting/web-target";
 import { appExpoModules } from "../../modules";
 import { renderEasJson } from "../../native/eas-json";
@@ -16,9 +16,9 @@ export const build = makeCicdCommand(
     const expo = yield* appExpoModules.Expo;
 
     // Written first, so the checks below, the exports and every later Expo and EAS command read the same config.
-    const maybeLinking = nativeLinkingConfig(config);
-    yield* expo.writeGeneratedConfig(Option.map(maybeLinking, renderAppConfig));
-    if (Option.isSome(maybeLinking)) {
+    const maybeAppConfig = renderAppConfig(config);
+    yield* expo.writeGeneratedConfig(maybeAppConfig);
+    if (Option.isSome(maybeAppConfig)) {
       yield* Effect.log(
         `Wrote ${GENERATED_APP_CONFIG_FILE}, which makes ${Option.getOrThrow(config.domain)} the universal link and App Link domain of: ${config.native.platforms.join(", ")}`,
       );

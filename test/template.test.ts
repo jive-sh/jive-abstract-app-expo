@@ -1,10 +1,12 @@
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { Effect, Formatter, Record, Schema } from "effect";
+import { Effect, Formatter, Option, Record, Schema } from "effect";
 import { encodeTemplate, renderTemplate, type TemplateFile } from "jive-abstract-abstraction";
 import { currentEnvironment } from "jive-abstract-library";
-import { mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
+import { GENERATED_APP_CONFIG_FILE, renderAppConfig } from "../src/internal/linking/app-config";
+import { ABSTRACT_KEY, type NativePlatform } from "../src/internal/public/manifest";
 
 /**
  * Makes an app from src/template the way `jive create app expo` does (the template step's encoding, then create's
@@ -51,6 +53,8 @@ const Fields = Schema.Record(Schema.String, Schema.Unknown);
 const AbstractManifest = Schema.Struct({ version: Schema.String, jive: Schema.Struct({ abstract: Schema.Struct({ replacements: Strings }) }) });
 const AppManifest = Schema.Struct({ scripts: Strings, devDependencies: Schema.StructWithRest(Schema.Struct({ [ABSTRACT]: Schema.String }), [Strings]) });
 const AppConfig = Schema.Struct({ expo: Fields });
+const AppPackage = Schema.Struct({ jive: Schema.StructWithRest(Schema.Struct({ [ABSTRACT_KEY]: Fields }), [Fields]) });
+const EasProject = Schema.Struct({ extra: Schema.Struct({ eas: Schema.Struct({ projectId: Schema.String }) }) });
 
 const readJson = <A>(schema: Schema.Codec<A, unknown, never, never>, path: string): A =>
   Schema.decodeUnknownSync(Schema.fromJsonString(schema))(readFileSync(path, "utf8"));
@@ -85,6 +89,10 @@ test("a new app installs a version of this package that has what its files use",
   const { devDependencies } = readJson(AppManifest, join(TEMPLATE_DIR, "package.json"));
   expect(Bun.semver.satisfies(abstractManifest.version, devDependencies[ABSTRACT])).toBe(true);
 });
+
+/** The longest name DNS allows, 253 characters. */
+const LONGEST_DOMAIN = `${"a".repeat(63)}.${"b".repeat(63)}.${"c".repeat(63)}.${"d".repeat(61)}`;
+const PLATFORMS: ReadonlyArray<ReadonlyArray<NativePlatform>> = [["ios"], ["android"], ["ios", "android"]];
 
 describe("an app made from src/template", () => {
   beforeAll(async () => {
@@ -121,6 +129,52 @@ describe("an app made from src/template", () => {
     expect(audit.exitCode, audit.output).toBe(0);
     expect(audit.output).toContain("--noEmit -p tsconfig.json");
     expect(audit.output).not.toContain("The rules that need types leave out");
+    expect(audit.output).toContain("Every environment has a web export");
+  });
+
+  test("passes its audit after a build with a domain and native apps, whatever the domain and the platforms", () => {
+    const packageJson = join(APP_DIR, "package.json");
+    const appJson = join(APP_DIR, "app.json");
+    const { jive } = readJson(AppPackage, packageJson);
+    const { expo } = readJson(AppConfig, appJson);
+    rewriteJson(packageJson, {
+      jive: {
+        ...jive,
+        [ABSTRACT_KEY]: { ...jive[ABSTRACT_KEY], domain: "app.example.com", native: { platforms: ["ios", "android"], distribution: "internal" } },
+      },
+    });
+    const id = "sh.jive.abstractappexpo.template";
+    rewriteJson(appJson, {
+      expo: {
+        ...expo,
+        runtimeVersion: { policy: "appVersion" },
+        updates: { url: `https://u.expo.dev/${Schema.decodeUnknownSync(EasProject)(expo).extra.eas.projectId}` },
+        android: { package: id },
+        ios: { bundleIdentifier: id },
+      },
+    });
+    // What the audit reads is what git doesn't ignore. The build may write one such file and change none.
+    expect(run("git", "add", "--all").exitCode).toBe(0);
+    const build = run("bun", "run", "jive:cicd:build");
+    expect(build.exitCode, build.output).toBe(0);
+    expect(
+      run("git", "status", "--porcelain")
+        .output.split("\n")
+        .filter((line) => !line.startsWith("A  ")),
+    ).toEqual([`?? ${GENERATED_APP_CONFIG_FILE}`, ""]);
+
+    // The other files a build can generate, each as an app's config in a folder of its own, read by the same audit.
+    for (const platforms of PLATFORMS) {
+      for (const domain of ["a.co", "app.example.com", LONGEST_DOMAIN]) {
+        const maybeSource = renderAppConfig({ domain: Option.some(domain), native: { platforms, distribution: "internal" } });
+        const folder = join(APP_DIR, "generated", `${platforms.join("-")}-${domain.length}`);
+        mkdirSync(folder, { recursive: true });
+        writeFileSync(join(folder, GENERATED_APP_CONFIG_FILE), Option.getOrThrow(maybeSource));
+      }
+    }
+    const audit = run("bun", "run", "jive:cicd:audit");
+    rmSync(join(APP_DIR, "generated"), { recursive: true });
+    expect(audit.exitCode, audit.output).toBe(0);
     expect(audit.output).toContain("Every environment has a web export");
   });
 

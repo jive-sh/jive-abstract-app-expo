@@ -28,6 +28,7 @@ export function exampleApp(config: AppExpoConfig): PackageJson {
     license: "MIT",
     description: Option.none(),
     type: Option.none(),
+    private: Option.none(),
     scripts: {
       "jive:cicd:get-config": "jive-app-expo cicd get-config",
       "jive:cicd:build": "jive-app-expo cicd build",

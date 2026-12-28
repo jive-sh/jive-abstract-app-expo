@@ -1,5 +1,5 @@
 import { Effect, FileSystem, Option, pipe } from "effect";
-import { runLibraryHook } from "jive-abstract-library";
+import { runLibraryHook, withCiStepTiming } from "jive-abstract-library";
 import { join } from "node:path";
 import { makeCicdCommand } from "../../common/command";
 import { webExportDir } from "../../common/web-export";
@@ -15,17 +15,22 @@ export const audit = makeCicdCommand(
     yield* runLibraryHook("audit");
     const config = (yield* (yield* appExpoModules.Package).load()).jive[ABSTRACT_KEY];
     const fs = yield* FileSystem.FileSystem;
-    const missing: Array<string> = [];
-    for (const { name: environment } of deployableEnvironments(config)) {
-      const indexHtml = join(webExportDir(environment), "index.html");
-      const exists = yield* pipe(
-        fs.exists(indexHtml),
-        Effect.mapError((e) => `Cannot check for ${indexHtml}: ${e.message}`),
-      );
-      if (!exists) missing.push(`${environment} (${indexHtml})`);
-    }
-    if (missing.length > 0) return yield* Effect.fail(`No web export for ${missing.join(", ")}; run jive:cicd:build first`);
-    yield* Effect.log("Every environment has a web export");
+    yield* withCiStepTiming(
+      "audit:web-export-check",
+      Effect.gen(function* () {
+        const missing: Array<string> = [];
+        for (const { name: environment } of deployableEnvironments(config)) {
+          const indexHtml = join(webExportDir(environment), "index.html");
+          const exists = yield* pipe(
+            fs.exists(indexHtml),
+            Effect.mapError((e) => `Cannot check for ${indexHtml}: ${e.message}`),
+          );
+          if (!exists) missing.push(`${environment} (${indexHtml})`);
+        }
+        if (missing.length > 0) return yield* Effect.fail(`No web export for ${missing.join(", ")}; run jive:cicd:build first`);
+        yield* Effect.log("Every environment has a web export");
+      }),
+    );
 
     const plan = yield* (yield* appExpoModules.E2eSelection).plan({ nativePlatforms: config.native.platforms });
 
@@ -40,7 +45,12 @@ export const audit = makeCicdCommand(
           ? `Running all ${plan.web.files.length} web E2E test file(s): ${plan.web.reason}\n  ${plan.web.files.join("\n  ")}`
           : `Running the ${plan.web.files.length} of ${plan.web.total} web E2E test file(s) that depend on a changed file:\n  ${plan.web.files.join("\n  ")}`,
       );
-      yield* (yield* appExpoModules.WebE2e).run({ files: plan.web.files });
+      const webE2e = yield* appExpoModules.WebE2e;
+      const webFiles = plan.web.files;
+      yield* withCiStepTiming(
+        "audit:e2e-web",
+        Effect.gen(() => webE2e.run({ files: webFiles })),
+      );
     }
 
     // Native E2E (Maestro)
@@ -72,7 +82,12 @@ export const audit = makeCicdCommand(
         maybeAppConfig = Option.some(appConfig);
       }
       const maybeAppId = platform === "android" ? appConfig.androidPackage : appConfig.iosBundleIdentifier;
-      yield* (yield* appExpoModules.Maestro).runFlows({ platform, flows: selection.files, maybeAppId });
+      const maestro = yield* appExpoModules.Maestro;
+      const nativeFlows = selection.files;
+      yield* withCiStepTiming(
+        "audit:e2e-native",
+        Effect.gen(() => maestro.runFlows({ platform, flows: nativeFlows, maybeAppId })),
+      );
     }
   },
 );

@@ -2,13 +2,16 @@ import { interfaces } from "effective-modules";
 import type { IAndroidUpgradeCheck } from "./android-upgrade-check/interface";
 import type { ICustomDomains } from "./custom-domains/interface";
 import type { IDeployer } from "./deployer/interface";
+import type { IE2eSelection } from "./e2e-selection/interface";
 import type { IEas } from "./eas/interface";
 import type { IExpo } from "./expo/interface";
 import type { IExpoApi } from "./expo-api/interface";
+import type { IMaestro } from "./maestro/interface";
 import type { IPackage } from "./package/interface";
 import type { IProcess } from "./process/interface";
 import type { ISigningCredentials } from "./signing-credentials/interface";
 import type { ISiteInstallLinks } from "./site-install-links/interface";
+import type { IWebE2e } from "./web-e2e/interface";
 
 export enum AppExpoModules {
   Process = "Process",
@@ -20,6 +23,9 @@ export enum AppExpoModules {
   SigningCredentials = "SigningCredentials",
   SiteInstallLinks = "SiteInstallLinks",
   AndroidUpgradeCheck = "AndroidUpgradeCheck",
+  E2eSelection = "E2eSelection",
+  WebE2e = "WebE2e",
+  Maestro = "Maestro",
   Deployer = "Deployer",
 }
 
@@ -35,6 +41,9 @@ export const appExpoModules = interfaces<
     SigningCredentials: ISigningCredentials;
     SiteInstallLinks: ISiteInstallLinks;
     AndroidUpgradeCheck: IAndroidUpgradeCheck;
+    E2eSelection: IE2eSelection;
+    WebE2e: IWebE2e;
+    Maestro: IMaestro;
     Deployer: IDeployer;
   }
 >(AppExpoModules);

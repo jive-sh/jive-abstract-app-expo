@@ -8,9 +8,10 @@ EAS Hosting on every push to `main`.
 
 ```sh
 bun install
-bun run start      # Expo's dev server: press w for the web app, or scan the QR code with Expo Go
-bun run dev        # keeps package.schema.json current, so your editor checks the jive block
-bun run jive:cicd:audit   # after a build: the type check, tests, lint and format check the pipeline runs
+bun run start             # Expo's dev server: press w for the web app, or scan the QR code with Expo Go
+bun run dev               # keeps package.schema.json current, so your editor checks the jive block
+bun run jive:cicd:build   # validates config and exports the web app into dist/web/
+bun run jive:cicd:audit   # type check, unit tests, lint, format check, and affected web + native E2E tests
 ```
 
 The audit refuses `null` and `undefined`: a value that may be absent is an [Effect](https://effect.website)
@@ -18,6 +19,19 @@ The audit refuses `null` and `undefined`: a value that may be absent is an [Effe
 [What the audit needs](https://github.com/jive-sh/jive-abstract-app-expo#what-the-audit-needs) shows what to write for a
 component that draws nothing, a ref and an optional prop. Import Effect's modules by path (`effect/Option`), as Metro
 bundles all of Effect for an import from `effect`.
+
+## End-to-end tests
+
+`jive-app-expo cicd audit` owns both web and native E2E execution and runs only the suites affected by files changed
+since the last passed pipeline run (on pushes and pull requests):
+
+- **Web (`e2e/**/*.e2e.ts`)**: `e2e/app.e2e.ts` serves `dist/web/Production` with `serveWebExport` from
+  `jive-abstract-app-expo/web-e2e.ts` and drives it in headless Chromium via Playwright. The audit installs Chromium into `.e2e/browsers`
+  automatically before running affected web E2E files.
+- **Native (`e2e/native/**/*.yaml`)**: `e2e/native/home.yaml` is a starter [Maestro](https://maestro.dev) flow using
+  `${APP_ID}` (injected automatically from `expo.android.package` or `expo.ios.bundleIdentifier`). Put shared reusable
+  subflows under `e2e/native/subflows/`, Android-only flows under `e2e/native/android/`, and iOS-only flows under
+  `e2e/native/ios/`. While `jive["app-expo"].native.platforms` is `[]`, native Maestro flows are skipped cleanly.
 
 ## Tamagui
 

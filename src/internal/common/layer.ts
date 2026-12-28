@@ -1,21 +1,43 @@
 import { Layer, pipe } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { BunChildProcessSpawner, BunFileSystem, BunPath } from "@effect/platform-bun";
+import { GitHubActionsPipelineHistoryImpl, GitImpl, OSPlatformImpl, TestSelectionImpl } from "jive-abstract-library";
 import { AndroidUpgradeCheckImpl } from "../modules/android-upgrade-check/impl";
 import { CustomDomainsImpl } from "../modules/custom-domains/impl";
 import { DeployerImpl } from "../modules/deployer/impl";
+import { E2eSelectionImpl } from "../modules/e2e-selection/impl";
 import { EasImpl } from "../modules/eas/impl";
 import { ExpoImpl } from "../modules/expo/impl";
 import { ExpoApiImpl } from "../modules/expo-api/impl";
+import { MaestroImpl } from "../modules/maestro/impl";
 import { PackageImpl } from "../modules/package/impl";
 import { ProcessImpl } from "../modules/process/impl";
 import { SigningCredentialsImpl } from "../modules/signing-credentials/impl";
 import { SiteInstallLinksImpl } from "../modules/site-install-links/impl";
+import { WebE2eImpl } from "../modules/web-e2e/impl";
+
+const baseLayers = pipe(
+  BunChildProcessSpawner.layer,
+  Layer.provideMerge(FetchHttpClient.layer),
+  Layer.provideMerge(BunFileSystem.layer),
+  Layer.provideMerge(BunPath.layer),
+);
+
+const libraryLayers = pipe(
+  TestSelectionImpl.Layer,
+  Layer.provideMerge(GitHubActionsPipelineHistoryImpl.Layer),
+  Layer.provideMerge(GitImpl.Layer),
+  Layer.provideMerge(OSPlatformImpl.Layer),
+  Layer.provideMerge(baseLayers),
+);
 
 /** Every module this abstract owns, composed most-dependent first. */
 export const layerLive = pipe(
   DeployerImpl.Layer,
   Layer.provideMerge(AndroidUpgradeCheckImpl.Layer),
+  Layer.provideMerge(E2eSelectionImpl.Layer),
+  Layer.provideMerge(WebE2eImpl.Layer),
+  Layer.provideMerge(MaestroImpl.Layer),
   Layer.provideMerge(SiteInstallLinksImpl.Layer),
   Layer.provideMerge(CustomDomainsImpl.Layer),
   Layer.provideMerge(SigningCredentialsImpl.Layer),
@@ -24,8 +46,5 @@ export const layerLive = pipe(
   Layer.provideMerge(ExpoImpl.Layer),
   Layer.provideMerge(PackageImpl.Layer),
   Layer.provideMerge(ProcessImpl.Layer),
-  Layer.provideMerge(FetchHttpClient.layer),
-  Layer.provideMerge(BunChildProcessSpawner.layer),
-  Layer.provideMerge(BunFileSystem.layer),
-  Layer.provideMerge(BunPath.layer),
+  Layer.provideMerge(libraryLayers),
 ) satisfies Layer.Layer<never, unknown, never>;

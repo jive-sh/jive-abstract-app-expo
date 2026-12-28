@@ -1,6 +1,7 @@
 node_modules
 dist
 .expo
+.e2e
 .DS_Store
 package.schema.json
 expo-env.d.ts

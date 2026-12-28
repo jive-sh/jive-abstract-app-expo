@@ -1,15 +1,16 @@
-import { Effect, FileSystem, pipe } from "effect";
+import { Effect, FileSystem, Option, pipe } from "effect";
 import { runLibraryHook } from "jive-abstract-library";
 import { join } from "node:path";
-import { deployableEnvironments } from "../../hosting/web-target";
-import { appExpoModules } from "../../modules";
-import { ABSTRACT_KEY } from "../../public/manifest";
 import { makeCicdCommand } from "../../common/command";
 import { webExportDir } from "../../common/web-export";
+import { deployableEnvironments } from "../../hosting/web-target";
+import { appExpoModules } from "../../modules";
+import type { AppConfig } from "../../modules/expo/interface";
+import { ABSTRACT_KEY } from "../../public/manifest";
 
 export const audit = makeCicdCommand(
   "audit",
-  "type-check, test, lint and format-check the app's own code, then check build exported a web app for every environment this package deploys",
+  "type-check, unit-test, lint and format-check the app, verify every web export, and run affected web (Playwright) and native (Maestro) E2E suites",
   function* () {
     yield* runLibraryHook("audit");
     const config = (yield* (yield* appExpoModules.Package).load()).jive[ABSTRACT_KEY];
@@ -25,5 +26,53 @@ export const audit = makeCicdCommand(
     }
     if (missing.length > 0) return yield* Effect.fail(`No web export for ${missing.join(", ")}; run jive:cicd:build first`);
     yield* Effect.log("Every environment has a web export");
+
+    const plan = yield* (yield* appExpoModules.E2eSelection).plan({ nativePlatforms: config.native.platforms });
+
+    // Web E2E (Playwright)
+    if (plan.web._tag === "Empty") {
+      yield* Effect.log("Nothing to run for web E2E: the package has no e2e/**/*.e2e.ts file");
+    } else if (plan.web._tag === "Affected" && plan.web.files.length === 0) {
+      yield* Effect.log(`None of the ${plan.web.total} web E2E test file(s) depends on a changed file, so no web E2E test runs`);
+    } else {
+      yield* Effect.log(
+        plan.web._tag === "Everything"
+          ? `Running all ${plan.web.files.length} web E2E test file(s): ${plan.web.reason}\n  ${plan.web.files.join("\n  ")}`
+          : `Running the ${plan.web.files.length} of ${plan.web.total} web E2E test file(s) that depend on a changed file:\n  ${plan.web.files.join("\n  ")}`,
+      );
+      yield* (yield* appExpoModules.WebE2e).run({ files: plan.web.files });
+    }
+
+    // Native E2E (Maestro)
+    if (config.native.platforms.length === 0) {
+      yield* Effect.log("Skipping native E2E (Maestro): jive.app-expo.native.platforms is empty");
+      return;
+    }
+
+    let maybeAppConfig = Option.none<AppConfig>();
+    for (const { platform, selection } of plan.native) {
+      if (selection._tag === "Empty") {
+        yield* Effect.log(`Nothing to run for ${platform} native E2E (Maestro): the package has no e2e/native/**/*.yaml flow for ${platform}`);
+        continue;
+      }
+      if (selection._tag === "Affected" && selection.files.length === 0) {
+        yield* Effect.log(`None of the ${selection.total} ${platform} Maestro flow(s) depends on a changed file, so no ${platform} native E2E flow runs`);
+        continue;
+      }
+      yield* Effect.log(
+        selection._tag === "Everything"
+          ? `Running all ${selection.files.length} ${platform} Maestro flow(s): ${selection.reason}\n  ${selection.files.join("\n  ")}`
+          : `Running the ${selection.files.length} of ${selection.total} ${platform} Maestro flow(s) that depend on a changed file:\n  ${selection.files.join("\n  ")}`,
+      );
+      let appConfig: AppConfig;
+      if (Option.isSome(maybeAppConfig)) {
+        appConfig = maybeAppConfig.value;
+      } else {
+        appConfig = yield* (yield* appExpoModules.Expo).readAppConfig();
+        maybeAppConfig = Option.some(appConfig);
+      }
+      const maybeAppId = platform === "android" ? appConfig.androidPackage : appConfig.iosBundleIdentifier;
+      yield* (yield* appExpoModules.Maestro).runFlows({ platform, flows: selection.files, maybeAppId });
+    }
   },
 );

@@ -1,0 +1,8 @@
+appId: ${APP_ID}
+---
+- launchApp
+- assertVisible: "example-app-expo"
+- assertVisible: "An Expo app built with Tamagui and deployed by Jive."
+- assertVisible: "0 taps"
+- tapOn: "Tap me"
+- assertVisible: "1 tap"

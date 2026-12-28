@@ -1,8 +1,15 @@
-import { Effect, Scope, Stream, pipe } from "effect";
+import { Effect, Record, Scope, Stream, pipe } from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import { implementing, type EffectGen } from "effective-modules";
+import { currentEnvironment } from "jive-abstract-library";
 import { appExpoModules } from "../index";
 import type { BackgroundProcess, IProcess, ProcessInput, ProcessResult } from "./interface";
+
+/** Child processes inherit this process's environment except GITHUB_TOKEN, which belongs only to pipeline history lookup. */
+const childEnvironment = (overrides: Readonly<Record<string, string>>): Record<string, string> => ({
+  ...Record.remove(currentEnvironment(), "GITHUB_TOKEN"),
+  ...overrides,
+});
 
 function describe(input: ProcessInput): string {
   return [input.command, ...input.args].join(" ");
@@ -48,8 +55,8 @@ export class ProcessImpl extends implementing(appExpoModules.Process).uses(Child
       this.getDependency(ChildProcessSpawner.ChildProcessSpawner).spawn(
         ChildProcess.make(input.command, [...input.args], {
           cwd: input.cwd,
-          env: input.env,
-          extendEnv: true,
+          env: childEnvironment(input.env),
+          extendEnv: false,
           stdin: "ignore",
           stdout: "pipe",
           stderr: "inherit",
@@ -80,8 +87,8 @@ export class ProcessImpl extends implementing(appExpoModules.Process).uses(Child
         const handle = yield* spawner.spawn(
           ChildProcess.make(input.command, [...input.args], {
             cwd: input.cwd,
-            env: input.env,
-            extendEnv: true,
+            env: childEnvironment(input.env),
+            extendEnv: false,
             stdin: "ignore",
             stdout: "pipe",
             stderr: "pipe",

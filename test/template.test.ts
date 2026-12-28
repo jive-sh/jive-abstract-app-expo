@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "
 import { Effect, Formatter, Option, Record, Schema } from "effect";
 import { encodeTemplate, renderTemplate, type TemplateFile } from "jive-abstract-abstraction";
 import { currentEnvironment } from "jive-abstract-library";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import { GENERATED_APP_CONFIG_FILE, renderAppConfig } from "../src/internal/linking/app-config";
@@ -20,13 +20,16 @@ setDefaultTimeout(10 * 60 * 1000);
 
 const ABSTRACT = "jive-abstract-app-expo";
 const PACKAGE_DIR = resolve(import.meta.dir, "..");
+const BUILT_ABSTRACT_DIR = join(PACKAGE_DIR, "dist", "base");
 const TEMPLATE_DIR = join(PACKAGE_DIR, "src", "template");
 const APP_NAME = "jive-abstract-app-expo-template";
 const HOOK_ENTRYPOINT = join(PACKAGE_DIR, "src", "entrypoints", "jive-app-expo.ts");
 /** Outside this repository, whose .gitignore would hide an app in it from the linter. */
 const APP_DIR = realpathSync(mkdtempSync(join(tmpdir(), "jive-app-expo-template-")));
+const FAKE_BIN_DIR = realpathSync(mkdtempSync(join(tmpdir(), "jive-app-expo-template-bin-")));
 afterAll(() => {
   rmSync(APP_DIR, { recursive: true, force: true });
+  rmSync(FAKE_BIN_DIR, { recursive: true, force: true });
 });
 
 /** Every file under `directory` but node_modules, as the template step reads the sample. */
@@ -38,14 +41,18 @@ function readSample(directory: string): ReadonlyArray<TemplateFile> {
     .map((path) => ({ path, contents: readFileSync(join(directory, path), "utf8") }));
 }
 
-function run(...command: ReadonlyArray<string>) {
+function runWithEnv(envOverrides: Readonly<Record<string, string>>, ...command: ReadonlyArray<string>) {
   const result = Bun.spawnSync([...command], {
     cwd: APP_DIR,
-    env: { ...Record.remove(currentEnvironment(), "EXPO_TOKEN"), CI: "1" },
+    env: { ...Record.remove(currentEnvironment(), "EXPO_TOKEN"), CI: "1", ...envOverrides },
     stdout: "pipe",
     stderr: "pipe",
   });
   return { exitCode: result.exitCode, output: `${result.stdout.toString()}${result.stderr.toString()}` };
+}
+
+function run(...command: ReadonlyArray<string>) {
+  return runWithEnv({}, ...command);
 }
 
 const Strings = Schema.Record(Schema.String, Schema.String);
@@ -96,15 +103,18 @@ const PLATFORMS: ReadonlyArray<ReadonlyArray<NativePlatform>> = [["ios"], ["andr
 
 describe("an app made from src/template", () => {
   beforeAll(async () => {
+    if (!existsSync(join(BUILT_ABSTRACT_DIR, "package.json"))) {
+      throw new Error(`${BUILT_ABSTRACT_DIR} does not exist; run bun run jive:cicd:build before running test/template.test.ts`);
+    }
     await createApp();
     const install = run("bun", "install");
     expect(install.exitCode, install.output).toBe(0);
-    symlinkSync(PACKAGE_DIR, join(APP_DIR, "node_modules", ABSTRACT));
+    symlinkSync(BUILT_ABSTRACT_DIR, join(APP_DIR, "node_modules", ABSTRACT));
     // The audit reads the app's files as git lists them.
     expect(run("git", "init", "--quiet", ".").exitCode).toBe(0);
   });
 
-  test("builds a web export drawn with Tamagui, and passes its audit as created and with a variable of its environment", () => {
+  test("builds a web export drawn with Tamagui, and passes its audit including real Playwright web E2E as created", () => {
     const build = run("bun", "run", "jive:cicd:build");
     expect(build.exitCode, build.output).toBe(0);
     const bundleDir = join(APP_DIR, "dist", "web", "Production", "_expo", "static", "js", "web");
@@ -130,9 +140,12 @@ describe("an app made from src/template", () => {
     expect(audit.output).toContain("--noEmit -p tsconfig.json");
     expect(audit.output).not.toContain("The rules that need types leave out");
     expect(audit.output).toContain("Every environment has a web export");
+    expect(audit.output).toContain("Running all 1 web E2E test file(s):");
+    expect(audit.output).toContain("renders the home screen and counts taps");
+    expect(audit.output).toContain("Skipping native E2E (Maestro): jive.app-expo.native.platforms is empty");
   });
 
-  test("passes its audit after a build with a domain and native apps, whatever the domain and the platforms", () => {
+  test("passes its audit after a build with a domain and native apps, invoking Maestro for ios and android", () => {
     const packageJson = join(APP_DIR, "package.json");
     const appJson = join(APP_DIR, "app.json");
     const { jive } = readJson(AppPackage, packageJson);
@@ -172,10 +185,24 @@ describe("an app made from src/template", () => {
         writeFileSync(join(folder, GENERATED_APP_CONFIG_FILE), Option.getOrThrow(maybeSource));
       }
     }
-    const audit = run("bun", "run", "jive:cicd:audit");
+
+    const maestroLog = join(FAKE_BIN_DIR, "maestro-calls.log");
+    const fakeMaestro = join(FAKE_BIN_DIR, "maestro");
+    writeFileSync(fakeMaestro, `#!/bin/sh\nprintf '%s\\n' "$*" >> "${maestroLog}"\nif [ "$1" = "--version" ]; then echo "1.39.0"; fi\n`);
+    chmodSync(fakeMaestro, 0o755);
+    const currentPath = Option.getOrElse(Option.fromUndefinedOr(process.env["PATH"]), () => "/usr/bin:/bin");
+    const audit = runWithEnv({ PATH: `${FAKE_BIN_DIR}:${currentPath}` }, "bun", "run", "jive:cicd:audit");
     rmSync(join(APP_DIR, "generated"), { recursive: true });
     expect(audit.exitCode, audit.output).toBe(0);
     expect(audit.output).toContain("Every environment has a web export");
+    expect(audit.output).toContain("Running all 1 ios Maestro flow(s):");
+    expect(audit.output).toContain("Running all 1 android Maestro flow(s):");
+    expect(readFileSync(maestroLog, "utf8").trim().split("\n")).toEqual([
+      "--version",
+      `--platform ios test -e APP_ID=${id} e2e/native/home.yaml`,
+      "--version",
+      `--platform android test -e APP_ID=${id} e2e/native/home.yaml`,
+    ]);
   });
 
   test("fails its audit on a null, an Option without maybe, a value that can be null and an unformatted file", () => {

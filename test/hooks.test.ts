@@ -90,6 +90,8 @@ describe("the hooks, run against test/fixture", () => {
       expect(audit.exitCode, `${audit.stdout}${audit.stderr}`).toBe(0);
       expect(audit.stderr).toContain("--noEmit -p tsconfig.json");
       expect(audit.stderr).toContain("Every environment has a web export\n");
+      expect(audit.stderr).toContain("Nothing to run for web E2E: the package has no e2e/**/*.e2e.ts file\n");
+      expect(audit.stderr).toContain("Nothing to run for android native E2E (Maestro): the package has no e2e/native/**/*.yaml flow for android\n");
       for (const environment of ["Staging", "Preview"]) rmSync(join(FIXTURE_DIR, "dist", "web", environment, "index.html"));
       const incomplete = hook("jive:cicd:audit");
       expect(incomplete.exitCode).toBe(1);

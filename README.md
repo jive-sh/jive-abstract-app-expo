@@ -32,6 +32,10 @@ Its CLI is `jive-app-expo`, so the target command for a new app is `jive create 
   `effect`, since Metro bundles every module an import reaches: with `import { Option } from "effect"` the new app's web
   bundle is 2.8 MB, and by path it is 1.3 MB.
 - `src/HomeScreen.tsx`: a sample screen built from Tamagui components.
+- `e2e/app.e2e.ts`: a working Playwright web E2E test against `dist/web/Production` using `serveWebExport` from this
+  package.
+- `e2e/native/home.yaml`: a starter [Maestro](https://maestro.dev) native E2E flow using `${APP_ID}`, skipped while
+  `native.platforms` is `[]` and run automatically once Android or iOS is enabled.
 - `tsconfig.json`: Expo's own settings with this package's on top ([What the audit needs](#what-the-audit-needs)).
 
 The app keeps Expo's default Metro config, with no Tamagui compiler. Tamagui resolves every style at runtime, and its
@@ -75,7 +79,7 @@ building or passing its own audit fails this package's audit.
     "dev": "jive-app-expo dev"
   },
   "dependencies": { "expo": "~58.0.19" },
-  "devDependencies": { "@types/bun": "^1.5.0", "eas-cli": "^25.3.0", "jive-abstract-app-expo": "^0.13.0", "typescript": "~6.0.3" },
+  "devDependencies": { "@types/bun": "^1.5.0", "eas-cli": "^25.3.0", "jive-abstract-app-expo": "^0.14.0", "playwright": "^1.66.1", "typescript": "~6.0.3" },
   "jive": {
     "cicd": {
       "deploy": { "verb": "Deploy to", "branches": { "main": ["Staging", "Production"] }, "previews": true, "sequentially": true },
@@ -192,7 +196,7 @@ An app moving from a version before 0.11.0, whose audit checked only the web exp
 | --- | --- |
 | `get-config` | Prints the validated `jive` block as JSON. |
 | `build` | Writes `app.config.cjs` when a domain and native platforms are set (and removes one an earlier build wrote otherwise), checks `package.json` and the Expo config, writes `eas.json` when native platforms are on, and runs `expo export --platform web` once per environment into `dist/web/<environment>`, with that environment's variables. It never contacts EAS. |
-| `audit` | Type-checks, tests, lints and format-checks the app's own code ([What the audit needs](#what-the-audit-needs)). Then checks every environment has a web export. An app with other checks, such as browser tests, runs them after it: `jive-app-expo cicd audit && <the other>`. |
+| `audit` | Type-checks, unit-tests, lints and format-checks the app's own code ([What the audit needs](#what-the-audit-needs)), checks every environment has a web export, and then runs affected web E2E tests (`e2e/**/*.e2e.ts`, via Playwright) and affected native E2E flows (`e2e/native/**/*.yaml`, via Maestro for each configured native platform) ([End-to-end tests](#end-to-end-tests)). |
 | `deploy:plan` | Plans a deploy (`{"deploy":true,"url":…}`) to the environment's web URL, derived from configuration alone (table below). |
 | `upload-artifacts` | Nothing; the pipeline's artifact already carries `dist/`. |
 | `deploy` | In order: for each native platform, runs `eas build` if no build of the environment's profile exists for the runtime version; with `"distribution": "internal"`, waits for that build to finish, proves in an Android emulator that a new Android build upgrades the one `install-links.json` names today (below), and writes `install-links.json` into the export; with a domain, writes the domain's `.well-known` files into the export; runs `eas deploy` for the export and fails if EAS reports a URL other than the one `deploy:plan` printed; for production with a domain, registers it on the EAS project and reports its DNS records; last, runs `eas update` to the environment's channel for each native platform, bundling into `dist/eas-update` so the other environments' web exports survive. Previews skip the native steps. |
@@ -218,6 +222,76 @@ closes, and previews don't use up aliases, which EAS caps per plan (5 on Free,
 `eas.json` is generated from `package.json` on every build: one profile per environment, the profile and
 its `channel` both the environment's name in lowercase (EAS rejects capitals in channel names). Keep it out
 of git.
+
+## End-to-end tests
+
+`jive-app-expo cicd audit` owns the boilerplate for both web (Playwright) and native (Maestro) E2E testing by
+convention, with no extra fields in `package.json`:
+
+### Web E2E (Playwright)
+
+- **Convention**: put browser E2E tests in `e2e/**/*.e2e.ts` (`.e2e.tsx`, `.e2e.js`, `.e2e.jsx` also match; helpers
+  under `e2e/support/` do not match and are traced as dependencies).
+- **Execution**: when one or more web E2E files are selected, the audit verifies `node_modules/.bin/playwright` is
+  installed, runs `playwright install --only-shell chromium` into `PLAYWRIGHT_BROWSERS_PATH` (defaulting to
+  `.e2e/browsers`), and executes the selected files with `bun test` (with `GITHUB_TOKEN` stripped).
+- **Export server helper**: import `serveWebExport({ environment })` from `jive-abstract-app-expo/web-e2e.ts` to serve
+  `dist/web/<environment>` on a free localhost port with single-page-app `index.html` fallback inside an Effect scope.
+- **No web E2E files**: an app with no `e2e/**/*.e2e.ts` logs that there is nothing to run and passes.
+
+### Native E2E (Maestro)
+
+- **Convention**: put [Maestro](https://maestro.dev) YAML flows in `e2e/native/**/*.yaml` (or `.yml`):
+  - `e2e/native/android/**/*.yaml` runs only when `"android"` is in `jive["app-expo"].native.platforms`.
+  - `e2e/native/ios/**/*.yaml` runs only when `"ios"` is in `jive["app-expo"].native.platforms`.
+  - Any other top-level flow under `e2e/native/` runs for every configured native platform.
+  - Reusable subflows under any `subflows/` directory (`e2e/native/subflows/*.yaml`) and workspace config
+    (`e2e/native/config.yaml`) are never invoked as standalone top-level flows; they are tracked as dependencies.
+- **Execution**: when one or more flows are selected for a configured native platform, the audit resolves `maestro`
+  from `PATH` or `~/.maestro/bin/maestro`, checks `maestro --version`, logs the resolved CLI path, version, `APP_ID`
+  and selected flows, and runs:
+
+```sh
+maestro --platform <android|ios> test -e APP_ID=<package-or-bundle-id> <flow1> <flow2> ...
+```
+
+  `APP_ID` comes from `expo.android.package` (Android) or `expo.ios.bundleIdentifier` (iOS), so flows can write
+  `appId: ${APP_ID}` without hardcoding identifiers. If Maestro is missing or any flow fails, the audit fails closed
+  with the failing platform, flows and exit code.
+- **When skipped**: apps with `native.platforms: []`, configured native apps with no `e2e/native/**/*.yaml` flows, or
+  changes that affect no flow for a platform log why and skip cleanly.
+
+### Incremental E2E selection
+
+To avoid running every web and native E2E test on every commit while never skipping a test whose dependency changed,
+the audit reuses `jive-abstract-library`'s pipeline history and git diff:
+
+1. **Baseline**: on `push` and `workflow_dispatch`, compares against the newest passed `push` run on the current branch
+   (`GITHUB_REF_NAME`); on `pull_request`, compares against the newest passed `push` run on the PR's base branch
+   (`GITHUB_BASE_REF`). When no baseline exists (local runs, first run on a branch, API failure, or unavailable commit),
+   every discovered E2E test and flow runs.
+2. **Global and platform-aware app bundle impact**:
+   - Universal inputs (`package.json`, lockfiles, `bunfig.toml`, `tsconfig*.json`, `app.json`, `app.config.*`,
+     `babel.config.*`, `metro.config.*`, `tamagui.config.*`, `eas.json`, `assets/**`) trigger all web E2E tests and all
+     configured native Maestro flows.
+   - Web-only static assets (`public/**`) trigger only web E2E tests. Native project/config files (`android/**`,
+     `google-services.json`, Android plugins/modules) trigger only Android Maestro flows; `ios/**`,
+     `GoogleService-Info.plist`, and iOS plugins/modules trigger only iOS Maestro flows.
+   - Starting from the app's entrypoint (`package.json` `main`, Expo Router `app/`, or conventional `index`/`App`), the
+     selector traces non-type imports using Metro's platform extension priority (`.web.*`, `.android.*`/`.native.*`,
+     `.ios.*`/`.native.*`, then base). Changing a web-only file (`*.web.ts`) triggers web E2E without triggering native
+     Maestro flows; changing a native-only file (or a base file shadowed by `*.web.ts`) triggers native Maestro flows
+     without triggering web E2E; deleting a platform override fails closed for that platform. Computed `import()` /
+     `require()` or unresolvable relative imports in bundled code fail closed for that platform.
+3. **Suite-level dependency graphs** (when the platform's app bundle itself was not affected):
+   - **Web E2E**: delegates to `jive-abstract-library`'s TypeScript import and string-literal dependency graph over
+     `e2e/**/*.e2e.ts`, so editing one E2E test or a helper only one test imports runs only that test.
+   - **Native Maestro**: parses all tracked `e2e/native/**/*.yaml` files with Bun's YAML parser, follows `runFlow:` and
+     `runScript:` references (both shorthand strings and `{ file: ... }` mappings, including nested `commands:`), and
+     runs only top-level flows that changed or transitively reference a changed subflow/script. Changes to
+     `e2e/native/config.yaml`, malformed YAML, dynamic `${...}` paths, or missing subflow targets fail closed to all
+     flows for that platform.
+   - Docs (`README.md`), unit tests (`*.test.ts`), and unrelated platform changes run zero E2E tests.
 
 ## Domain and universal links
 
@@ -379,9 +453,12 @@ EAS:
   fake device that plays out each way an upgrade fails (a refused install, lost data, a reinstall, a crash, a wrong
   runtime, an emulator that exits before it boots), checks avdmanager and the emulator get the same AVD folder, and
   checks no build id or unsafe package name reaches the device's shell, the reading of an APK against
-  `aapt2` output recorded from @jive-sh/app's runtime 0.8.0 APK, reading the served `install-links.json` against a fake HTTP client, and the custom domain
+  `aapt2` output recorded from @jive-sh/app's runtime 0.8.0 APK, reading the served `install-links.json` against a fake HTTP client, the custom domain
   and credentials modules against a fake Expo API answering in the shapes of eas-cli 25.3.0's generated GraphQL
-  types.
+  types, web and native E2E discovery conventions, Maestro YAML `runFlow`/`runScript` dependency graph and incremental
+  selection, platform-aware Expo bundle reachability (`.web.*`, `.android.*`, `.ios.*`, `.native.*`, deleted overrides,
+  global configs, and fallback rules), `serveWebExport`, and the Playwright (`WebE2e`) and Maestro (`Maestro`) runners
+  against fakes.
 - `test/hook-calls.test.ts` runs every hook as the pipeline does, each as its own process, with `eas`, `expo`, `sudo`, the
   Android SDK's tools and the network replaced by fakes. It pins every request and command in order, with its credentials,
   the files each deploy uploads, what the log says, and where a run stops when a step fails.
@@ -393,11 +470,13 @@ EAS:
   entitlements the associated domain. The fixture keeps `domain: null`, because it is linked to a real
   EAS project.
 
-- `test/template.test.ts` makes a new app from the template, installs it, builds it and runs its audit, which passes it as
-  created and refuses a null, an `Option` whose name doesn't start with `maybe`, a value that can be null and an
-  unformatted file. It then gives the app a domain and native platforms, builds it again, and checks that
-  `app.config.cjs` is the only file the build writes that git doesn't ignore, and that the audit passes, with that file and
-  with the one for iOS alone, Android alone and both, each for a short, a usual and the longest possible domain.
+- `test/template.test.ts` makes a new app from the template, installs it, builds it and runs its audit (including its
+  real Playwright web E2E test `e2e/app.e2e.ts` in headless Chromium against `dist/web/Production`), which passes it as
+  created (skipping `e2e/native/home.yaml` while `native.platforms` is empty) and refuses a null, an `Option` whose name
+  doesn't start with `maybe`, a value that can be null and an unformatted file. It then gives the app a domain and native
+  platforms, builds it again, and checks that `app.config.cjs` is the only file the build writes that git doesn't ignore,
+  that the audit passes and invokes Maestro for both `ios` and `android` against `e2e/native/home.yaml` (using a fake
+  `maestro` binary), and that every generated config variant passes.
 
 What only an app's own pipeline can test, against its real EAS project: that EAS accepts the token and
 serves each deployment at the predicted URL, the first production promotion, the native build itself, the

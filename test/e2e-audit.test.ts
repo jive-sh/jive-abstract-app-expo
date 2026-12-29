@@ -97,6 +97,7 @@ function makeExpoRepo(options: { readonly maestroExitCode: number }): RepoFixtur
   writeFiles(dir, {
     ".gitignore": "node_modules\ndist\n.e2e\n",
     "package.json": `${packageJson}\n`,
+    "renovate.json": `${JSON.stringify({ $schema: "https://docs.renovatebot.com/renovate-schema.json", extends: ["github>jive-sh/.github"] })}\n`,
     "tsconfig.json": `${JSON.stringify({
       compilerOptions: { module: "preserve", moduleResolution: "bundler", noEmit: true, strict: true, skipLibCheck: true, types: ["bun"] },
       include: ["index.ts", "src", "e2e"],

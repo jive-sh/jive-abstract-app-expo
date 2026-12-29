@@ -13,8 +13,9 @@ export type AppBundleImpact = Data.TaggedEnum<{
 }>;
 export const AppBundleImpact = Data.taggedEnum<AppBundleImpact>();
 
-/** App-wide Expo configuration files that affect web, Android, and iOS builds alike. */
-const UNIVERSAL_EXPO_CONFIG = /^(?:app\.json|app\.config\.[cm]?[jt]s|babel\.config\.[cm]?[jt]s|metro\.config\.[cm]?[jt]s|tamagui\.config\.[jt]sx?|eas\.json)$/;
+/** App-wide manifests and Expo configuration files that affect web, Android, and iOS builds alike. */
+const UNIVERSAL_EXPO_CONFIG =
+  /^(?:package\.json|bun\.lock|app\.json|app\.config\.[cm]?[jt]s|babel\.config\.[cm]?[jt]s|metro\.config\.[cm]?[jt]s|tamagui\.config\.[jt]sx?|eas\.json)$/;
 
 const CODE_FILE = /\.(?:[cm]?[jt]s|[jt]sx)$/;
 const DOC_FILE = /\.(?:md|mdx|txt)$/i;

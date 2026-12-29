@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { Array as Arr, Option, Record, Schema, pipe } from "effect";
-import { currentEnvironment } from "jive-abstract-library";
+import { CI_STEP_TIMINGS_ENV, CI_TELEMETRY_ACTIVE_ENV, CI_TELEMETRY_DISABLED_ENV, currentEnvironment } from "jive-abstract-library";
 import { readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { GENERATED_APP_CONFIG_FILE, renderAppConfig } from "../src/internal/linking/app-config";
@@ -47,10 +47,27 @@ const Introspection = Schema.fromJsonString(
   }),
 );
 
+const ISOLATED_ENV_VARS = new Set([
+  "EXPO_TOKEN",
+  "CI",
+  "GITHUB_ACTIONS",
+  "GITHUB_TOKEN",
+  "GITHUB_REPOSITORY",
+  "GITHUB_WORKFLOW_REF",
+  "ACTIONS_ID_TOKEN_REQUEST_URL",
+  "ACTIONS_ID_TOKEN_REQUEST_TOKEN",
+  CI_STEP_TIMINGS_ENV,
+  CI_TELEMETRY_ACTIVE_ENV,
+]);
+
 function hook(script: string, env: Record<string, string> = {}) {
   const result = Bun.spawnSync(["bun", "run", script], {
     cwd: FIXTURE_DIR,
-    env: { ...Record.remove(currentEnvironment(), "EXPO_TOKEN"), ...env },
+    env: {
+      ...Record.filter(currentEnvironment(), (_, name) => !ISOLATED_ENV_VARS.has(name)),
+      [CI_TELEMETRY_DISABLED_ENV]: "1",
+      ...env,
+    },
     stdout: "pipe",
     stderr: "pipe",
   });

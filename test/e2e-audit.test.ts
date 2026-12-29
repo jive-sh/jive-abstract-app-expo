@@ -147,13 +147,15 @@ function makeExpoRepo(options: { readonly maestroExitCode: number; readonly mayb
   return { dir, binDir, maestroLog, playwrightLog, baseCommit };
 }
 
+const ISOLATED_ENV_VARS = new Set(["EXPO_TOKEN", "JIVE_BUILD_TARGET", "JIVE_DEPLOY_ENVIRONMENT", "JIVE_PIPELINE_CONTEXT"]);
+
 async function runAuditPr(fixture: RepoFixture, extraEnv: Readonly<Record<string, string>> = {}) {
   apiRequests.length = 0;
   const currentPath = Option.getOrElse(Option.fromUndefinedOr(process.env["PATH"]), () => "/usr/bin:/bin");
   const child = Bun.spawn(["bun", ENTRYPOINT, "cicd", "audit"], {
     cwd: fixture.dir,
     env: {
-      ...Record.remove(currentEnvironment(), "EXPO_TOKEN"),
+      ...Record.filter(currentEnvironment(), (_, name) => !ISOLATED_ENV_VARS.has(name)),
       PATH: `${fixture.binDir}:${currentPath}`,
       NODE_DISABLE_COMPILE_CACHE: "1",
       GITHUB_TOKEN: "run-token",

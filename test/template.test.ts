@@ -41,10 +41,12 @@ function readSample(directory: string): ReadonlyArray<TemplateFile> {
     .map((path) => ({ path, contents: readFileSync(join(directory, path), "utf8") }));
 }
 
+const ISOLATED_ENV_VARS = new Set(["EXPO_TOKEN", "JIVE_BUILD_TARGET", "JIVE_DEPLOY_ENVIRONMENT", "JIVE_PIPELINE_CONTEXT"]);
+
 function runWithEnv(envOverrides: Readonly<Record<string, string>>, ...command: ReadonlyArray<string>) {
   const result = Bun.spawnSync([...command], {
     cwd: APP_DIR,
-    env: { ...Record.remove(currentEnvironment(), "EXPO_TOKEN"), CI: "1", ...envOverrides },
+    env: { ...Record.filter(currentEnvironment(), (_, name) => !ISOLATED_ENV_VARS.has(name)), CI: "1", ...envOverrides },
     stdout: "pipe",
     stderr: "pipe",
   });

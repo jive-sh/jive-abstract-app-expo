@@ -4,5 +4,11 @@ import { name as PACKAGE_NAME } from "../../../package.json";
 import { layerLive } from "./layer";
 
 /** Every hook runs against this abstract's whole module graph, platform services included. */
-export const { makeCicdCommand, makePipelineCommand, makeDeployCommand, makeDeployPlanCommand }: CicdCommandFactory<Layer.Success<typeof layerLive>> =
-  makeCicdCommandFactory(layerLive, { abstraction: PACKAGE_NAME });
+export const {
+  makeCicdCommand,
+  makeBuildPlanCommand,
+  makePipelineCommand,
+  makeDeployCommand,
+  makeDeployPlanCommand,
+  makeUnifiedDeployPlanCommand,
+}: CicdCommandFactory<Layer.Success<typeof layerLive>> = makeCicdCommandFactory(layerLive, { abstraction: PACKAGE_NAME });

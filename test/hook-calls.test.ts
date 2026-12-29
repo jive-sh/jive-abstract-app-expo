@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import { Option, Record } from "effect";
-import { EXAMPLE_CONFIG } from "../src/internal/public/example-app.test";
+import { Option, Record, Schema } from "effect";
+import { BuildPlan, UnifiedDeployPlan } from "jive-abstract-library";
+import { EXAMPLE_CONFIG, examplePlanApp, packageJsonText } from "../src/internal/public/example-app.test";
 import {
   EXPO_CONFIG,
   FINGERPRINT,
@@ -551,7 +552,7 @@ const failures: ReadonlyArray<{ readonly name: string; readonly input: HookInput
     input,
     calls: [],
     problem:
-      "EXPO_TOKEN is not set. EAS authenticates CI with an access token (https://docs.expo.dev/accounts/programmatic-access/); add it to the repository's secrets and to jive.cicd.requiredSecrets",
+      "EXPO_TOKEN is not set. EAS authenticates CI with an access token (https://docs.expo.dev/accounts/programmatic-access/); add it to the repository's secrets",
   })),
   {
     name: "Expo CLI is not installed",
@@ -1004,6 +1005,76 @@ describe("build", () => {
       }),
     TIMEOUT_MS,
   );
+
+  test.concurrent(
+    "skips web exports on a device audit JIVE_BUILD_TARGET leg while still validating Expo config and writing generated files",
+    () =>
+      withHookRun({ ...BUILD, environment: { JIVE_BUILD_TARGET: "android" } }, (run) => {
+        expect(run.calls).toEqual(BUILD_CALLS.slice(0, 1));
+        expect(Record.remove(run.files, "package.json")).toEqual({ "app.config.cjs": APP_CONFIG, "eas.json": EAS_JSON });
+        expect(run.stderr).toContain("Skipping web exports for device audit target android (android)\n");
+        expect(run.stderr).toContain("Build complete (android)\n");
+        expect(run.exitCode).toBe(0);
+      }),
+    TIMEOUT_MS,
+  );
+
+  test.concurrent(
+    "preserves downloaded dist/web exports without re-exporting on JIVE_BUILD_TARGET=base, and fails if any export is missing",
+    () =>
+      withHookRun(
+        {
+          ...BUILD,
+          environment: { JIVE_BUILD_TARGET: "base" },
+          files: {
+            "package.json": packageJsonText(examplePlanApp(NATIVE_APP)),
+            "dist/web/Staging/index.html": "<title>Staging</title>",
+            "dist/web/Production/index.html": "<title>Production</title>",
+            "dist/web/Preview/index.html": "<title>Preview</title>",
+          },
+        },
+        (run) => {
+          expect(run.calls).toEqual(BUILD_CALLS.slice(0, 1));
+          expect(Record.get(run.files, "dist/web/Production/index.html")).toEqual(Option.some("<title>Production</title>"));
+          expect(Record.get(run.files, "app.config.cjs")).toEqual(Option.some(APP_CONFIG));
+          expect(Record.get(run.files, "eas.json")).toEqual(Option.some(EAS_JSON));
+          expect(run.stderr).toContain("Preserved existing web exports in dist/web for base assembly\n");
+          expect(run.exitCode).toBe(0);
+        },
+      ),
+    TIMEOUT_MS,
+  );
+
+  test.concurrent(
+    "fails base assembly when a downloaded web export is missing",
+    () =>
+      withHookRun(
+        {
+          ...BUILD,
+          environment: { JIVE_BUILD_TARGET: "base" },
+          files: { "package.json": packageJsonText(examplePlanApp(NATIVE_APP)), "dist/web/Production/index.html": "<title>Production</title>" },
+        },
+        (run) => {
+          expect(run.calls).toEqual(BUILD_CALLS.slice(0, 1));
+          expect(run.stderr).toEndWith(
+            '✗ Missing web export for Staging (dist/web/Staging/index.html), Preview (dist/web/Preview/index.html) during base assembly; ensure the "web" build target ran and uploaded dist/\n',
+          );
+          expect(run.exitCode).toBe(1);
+        },
+      ),
+    TIMEOUT_MS,
+  );
+
+  test.concurrent(
+    "rejects an unknown JIVE_BUILD_TARGET",
+    () =>
+      withHookRun({ ...BUILD, environment: { JIVE_BUILD_TARGET: "banana" } }, (run) => {
+        expect(run.calls).toEqual([]);
+        expect(run.stderr).toBe('✗ Unknown JIVE_BUILD_TARGET "banana". Expected one of: web, base, android, ios\n');
+        expect(run.exitCode).toBe(1);
+      }),
+    TIMEOUT_MS,
+  );
 });
 
 describe("the hooks that contact nobody", () => {
@@ -1090,6 +1161,90 @@ describe("the hooks that contact nobody", () => {
     () =>
       withHookRun(hookOf("upload-artifacts", filesOf(NATIVE_APP), deployJob("Production")), (run) => {
         expect(run).toMatchObject({ calls: [], stdout: "", stderr: "Nothing to upload for example/my-app\n", exitCode: 0 });
+      }),
+    TIMEOUT_MS,
+  );
+
+  test.concurrent(
+    "build-plan prints a valid BuildPlan with web and configured device-audit legs",
+    () =>
+      withHookRun(
+        hookOf(
+          "build-plan",
+          {
+            "package.json": packageJsonText(
+              examplePlanApp({
+                ...NATIVE_APP,
+                audits: Option.some({
+                  web: Option.none(),
+                  devices: Option.some({
+                    android: { platform: "android", runsOn: Option.none(), requiredSecrets: Option.none() },
+                    ios: { platform: "ios", runsOn: Option.none(), requiredSecrets: Option.none() },
+                  }),
+                }),
+              }),
+            ),
+          },
+          { JIVE_PIPELINE_CONTEXT: contextFor({ type: "COMMIT" }) },
+        ),
+        (run) => {
+          expect(run.exitCode, run.stderr).toBe(0);
+          expect(run.calls).toEqual([]);
+          const decoded = Schema.decodeUnknownSync(Schema.fromJsonString(BuildPlan), { onExcessProperty: "error" })(run.stdout);
+          expect(decoded).toEqual({
+            tasks: [
+              { id: "web", runsOn: "ubuntu-latest", requiredSecrets: [] },
+              { id: "android", runsOn: "ubuntu-latest", requiredSecrets: [] },
+              { id: "ios", runsOn: "macos-latest", requiredSecrets: [] },
+            ],
+            ordering: "parallel",
+            assemble: { runsOn: "ubuntu-latest", requiredSecrets: [] },
+          });
+        },
+      ),
+    TIMEOUT_MS,
+  );
+
+  test.concurrent(
+    "unified deploy-plan prints UnifiedDeployPlan when JIVE_DEPLOY_ENVIRONMENT is unset",
+    () =>
+      withHookRun(
+        hookOf("deploy-plan", { "package.json": packageJsonText(examplePlanApp(NATIVE_APP)) }, { JIVE_PIPELINE_CONTEXT: contextFor({ type: "COMMIT" }) }),
+        (run) => {
+          expect(run.exitCode, run.stderr).toBe(0);
+          expect(run.calls).toEqual([]);
+          const decoded = Schema.decodeUnknownSync(Schema.fromJsonString(UnifiedDeployPlan), { onExcessProperty: "error" })(run.stdout);
+          expect(decoded).toEqual({
+            tasks: [
+              {
+                name: "Deploy Staging",
+                environment: "Staging",
+                url: "https://my-app--staging.expo.app/",
+                runsOn: "ubuntu-latest",
+                requiredSecrets: ["EXPO_TOKEN"],
+              },
+              {
+                name: "Deploy Production",
+                environment: "Production",
+                url: "https://app.example.com/",
+                runsOn: "ubuntu-latest",
+                requiredSecrets: ["EXPO_TOKEN"],
+              },
+            ],
+            ordering: "sequential",
+          });
+        },
+      ),
+    TIMEOUT_MS,
+  );
+
+  test.concurrent(
+    "get-config fails cleanly when jive.cicd is omitted from a migrated package.json",
+    () =>
+      withHookRun(hookOf("get-config", { "package.json": packageJsonText(examplePlanApp(EXAMPLE_CONFIG)) }), (run) => {
+        expect(run.exitCode).toBe(1);
+        expect(run.stdout).toBe("");
+        expect(run.stderr).toContain("jive.cicd is missing from package.json");
       }),
     TIMEOUT_MS,
   );

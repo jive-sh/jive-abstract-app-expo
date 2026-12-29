@@ -4,7 +4,8 @@ import { currentEnvironment } from "jive-abstract-library";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { EXAMPLE_CONFIG, exampleApp, packageJsonText } from "../src/internal/public/example-app.test";
+import { EXAMPLE_CONFIG, examplePlanApp, packageJsonText } from "../src/internal/public/example-app.test";
+import type { AppExpoConfig } from "../src/internal/public/manifest";
 
 /**
  * End-to-end process tests for `jive-app-expo cicd audit`'s incremental web (Playwright) and native (Maestro) E2E
@@ -62,7 +63,7 @@ interface RepoFixture {
   readonly baseCommit: string;
 }
 
-function makeExpoRepo(options: { readonly maestroExitCode: number }): RepoFixture {
+function makeExpoRepo(options: { readonly maestroExitCode: number; readonly maybeAudits: AppExpoConfig["audits"] }): RepoFixture {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "expo-e2e-audit-")));
   tempDirs.push(root);
   const dir = join(root, "app");
@@ -73,25 +74,19 @@ function makeExpoRepo(options: { readonly maestroExitCode: number }): RepoFixtur
   const maestroLog = join(root, "maestro.log");
   const playwrightLog = join(root, "playwright.log");
 
-  const manifest = exampleApp({
+  const manifest = examplePlanApp({
     ...EXAMPLE_CONFIG,
     web: { subdomain: "sample-expo" },
     domain: Option.none(),
     native: { platforms: ["android"], distribution: "internal" },
-    environments: { Production: { web: "production", easEnvironment: "production", variables: {} } },
+    environments: { Production: { web: "production", easEnvironment: "production", variables: {}, branch: Option.none() } },
     preview: Option.none(),
+    audits: options.maybeAudits,
   });
   const packageJson = packageJsonText({
     ...manifest,
     name: "sample-expo",
     private: Option.some(true),
-    jive: {
-      ...manifest.jive,
-      cicd: {
-        ...manifest.jive.cicd,
-        deploy: { verb: "Deploy to", branches: { main: ["Production"] }, previews: false, sequentially: true },
-      },
-    },
   });
 
   writeFiles(dir, {
@@ -152,7 +147,7 @@ function makeExpoRepo(options: { readonly maestroExitCode: number }): RepoFixtur
   return { dir, binDir, maestroLog, playwrightLog, baseCommit };
 }
 
-async function runAuditPr(fixture: RepoFixture) {
+async function runAuditPr(fixture: RepoFixture, extraEnv: Readonly<Record<string, string>> = {}) {
   apiRequests.length = 0;
   const currentPath = Option.getOrElse(Option.fromUndefinedOr(process.env["PATH"]), () => "/usr/bin:/bin");
   const child = Bun.spawn(["bun", ENTRYPOINT, "cicd", "audit"], {
@@ -171,6 +166,7 @@ async function runAuditPr(fixture: RepoFixture) {
       GITHUB_REPOSITORY: "jive-sh/sample-expo",
       GITHUB_WORKFLOW_REF: "jive-sh/sample-expo/.github/workflows/pipeline.yml@refs/pull/17/merge",
       GITHUB_API_URL: api.url.origin,
+      ...extraEnv,
     },
     stdout: "pipe",
     stderr: "pipe",
@@ -191,7 +187,7 @@ async function runAuditPr(fixture: RepoFixture) {
 
 describe("jive-app-expo cicd audit incremental E2E selection on pull requests", () => {
   test("runs only the changed web E2E file and skips Maestro flows", async () => {
-    const fixture = makeExpoRepo({ maestroExitCode: 0 });
+    const fixture = makeExpoRepo({ maestroExitCode: 0, maybeAudits: Option.none() });
     maybeLastPassedCommit = Option.some(fixture.baseCommit);
     writeFileSync(join(fixture.dir, "e2e/b.e2e.ts"), 'import { expect, test } from "bun:test";\n\ntest("web b updated", () => {\n  expect(2).toBe(2);\n});\n');
     git({ cwd: fixture.dir, args: ["commit", "--quiet", "-am", "update b.e2e.ts"] });
@@ -208,7 +204,7 @@ describe("jive-app-expo cicd audit incremental E2E selection on pull requests", 
   });
 
   test("runs only Maestro flows referencing a changed subflow and skips web E2E", async () => {
-    const fixture = makeExpoRepo({ maestroExitCode: 0 });
+    const fixture = makeExpoRepo({ maestroExitCode: 0, maybeAudits: Option.none() });
     maybeLastPassedCommit = Option.some(fixture.baseCommit);
     writeFileSync(join(fixture.dir, "e2e/native/subflows/auth.yaml"), 'appId: ${APP_ID}\n---\n- tapOn: "Continue"\n');
     git({ cwd: fixture.dir, args: ["commit", "--quiet", "-am", "update auth subflow"] });
@@ -222,7 +218,7 @@ describe("jive-app-expo cicd audit incremental E2E selection on pull requests", 
   });
 
   test("runs all web E2E and skips Maestro when a .web.ts file changes", async () => {
-    const fixture = makeExpoRepo({ maestroExitCode: 0 });
+    const fixture = makeExpoRepo({ maestroExitCode: 0, maybeAudits: Option.none() });
     maybeLastPassedCommit = Option.some(fixture.baseCommit);
     writeFileSync(join(fixture.dir, "src/device/index.web.ts"), 'export const device = "web-v2";\n');
     git({ cwd: fixture.dir, args: ["commit", "--quiet", "-am", "update web device"] });
@@ -236,7 +232,7 @@ describe("jive-app-expo cicd audit incremental E2E selection on pull requests", 
   });
 
   test("runs all Maestro flows and skips web E2E when a native-only file changes", async () => {
-    const fixture = makeExpoRepo({ maestroExitCode: 0 });
+    const fixture = makeExpoRepo({ maestroExitCode: 0, maybeAudits: Option.none() });
     maybeLastPassedCommit = Option.some(fixture.baseCommit);
     writeFileSync(join(fixture.dir, "src/device/index.ts"), 'export const device = "native-v2";\n');
     git({ cwd: fixture.dir, args: ["commit", "--quiet", "-am", "update native device"] });
@@ -248,7 +244,7 @@ describe("jive-app-expo cicd audit incremental E2E selection on pull requests", 
   });
 
   test("skips both web E2E and Maestro when only README.md changes", async () => {
-    const fixture = makeExpoRepo({ maestroExitCode: 0 });
+    const fixture = makeExpoRepo({ maestroExitCode: 0, maybeAudits: Option.none() });
     maybeLastPassedCommit = Option.some(fixture.baseCommit);
     writeFileSync(join(fixture.dir, "README.md"), "# Sample updated\n");
     git({ cwd: fixture.dir, args: ["commit", "--quiet", "-am", "docs"] });
@@ -260,7 +256,7 @@ describe("jive-app-expo cicd audit incremental E2E selection on pull requests", 
   });
 
   test("fails closed when Maestro exits non-zero", async () => {
-    const fixture = makeExpoRepo({ maestroExitCode: 1 });
+    const fixture = makeExpoRepo({ maestroExitCode: 1, maybeAudits: Option.none() });
     maybeLastPassedCommit = Option.some(fixture.baseCommit);
     writeFileSync(join(fixture.dir, "e2e/native/settings.yaml"), 'appId: ${APP_ID}\n---\n- launchApp\n- assertVisible: "Prefs"\n');
     git({ cwd: fixture.dir, args: ["commit", "--quiet", "-am", "update settings flow"] });
@@ -271,7 +267,7 @@ describe("jive-app-expo cicd audit incremental E2E selection on pull requests", 
   });
 
   test("fails closed when a selected web E2E test fails", async () => {
-    const fixture = makeExpoRepo({ maestroExitCode: 0 });
+    const fixture = makeExpoRepo({ maestroExitCode: 0, maybeAudits: Option.none() });
     maybeLastPassedCommit = Option.some(fixture.baseCommit);
     writeFileSync(join(fixture.dir, "e2e/a.e2e.ts"), 'import { expect, test } from "bun:test";\n\ntest("web a fails", () => {\n  expect(1).toBe(2);\n});\n');
     git({ cwd: fixture.dir, args: ["commit", "--quiet", "-am", "break web a"] });
@@ -279,5 +275,35 @@ describe("jive-app-expo cicd audit incremental E2E selection on pull requests", 
     const run = await runAuditPr(fixture);
     expect(run.exitCode).toBe(1);
     expect(run.output).toContain("web e2e failed for e2e/a.e2e.ts");
+  });
+
+  test("splits web and android device audits when JIVE_BUILD_TARGET is set with audits.devices", async () => {
+    const fixture = makeExpoRepo({
+      maestroExitCode: 0,
+      maybeAudits: Option.some({
+        web: Option.none(),
+        devices: Option.some({
+          android: { platform: "android", runsOn: Option.none(), requiredSecrets: Option.none() },
+        }),
+      }),
+    });
+    maybeLastPassedCommit = Option.none();
+
+    const webRun = await runAuditPr(fixture, { JIVE_BUILD_TARGET: "web" });
+    expect(webRun.exitCode, webRun.output).toBe(0);
+    expect(webRun.output).toContain("Deferring android native E2E (Maestro) to dedicated device audit target(s): android");
+    expect(webRun.playwrightCalls).toEqual(["install --only-shell chromium"]);
+    expect(webRun.maestroCalls).toEqual([]);
+
+    const androidRun = await runAuditPr(fixture, { JIVE_BUILD_TARGET: "android" });
+    expect(androidRun.exitCode, androidRun.output).toBe(0);
+    expect(androidRun.output).toContain("Running device audit target android (android)");
+    expect(androidRun.output).not.toContain("--noEmit -p tsconfig.json");
+    expect(androidRun.playwrightCalls).toEqual(["install --only-shell chromium"]);
+    expect(androidRun.maestroCalls).toEqual(["--version", "--platform android test -e APP_ID=sh.jive.sample e2e/native/login.yaml e2e/native/settings.yaml"]);
+
+    const baseRun = await runAuditPr(fixture, { JIVE_BUILD_TARGET: "base" });
+    expect(baseRun.exitCode, baseRun.output).toBe(0);
+    expect(baseRun.output).toContain("Base assembly audit complete");
   });
 });

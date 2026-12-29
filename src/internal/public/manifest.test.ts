@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import { Option, Schema } from "effect";
+import { Option, Record, Schema } from "effect";
 import type { CicdConfig } from "jive-abstract-library";
-import { EXAMPLE_CONFIG, exampleApp } from "./example-app.test";
+import { EXAMPLE_CONFIG, exampleApp, examplePlanApp, packageJsonText } from "./example-app.test";
 import { ABSTRACT_KEY, AppExpoSchema, PackageJsonSchema, crossFieldErrors, type AppExpoConfig, type EnvironmentConfig } from "./manifest";
 
 /** The `app-expo` block as package.json holds it, each field as its JSON text, so a test can write a field's null. */
@@ -21,14 +21,43 @@ const decode = (fields: Readonly<Record<string, string>>) =>
   );
 
 describe("AppExpoSchema", () => {
-  test("reads a null domain and preview as none", () => {
+  test("reads a null domain, null preview, and omitted audits as none", () => {
     expect(decode({})).toEqual({
       web: { subdomain: "my-app" },
       domain: Option.none(),
       native: { platforms: ["android"], distribution: "internal" },
       environments: {},
       preview: Option.none(),
+      audits: Option.none(),
     });
+  });
+
+  test("decodes optional environment branch and audits configuration", () => {
+    const decoded = decode({
+      environments: '{ "Staging": { "web": { "alias": "staging" }, "easEnvironment": "preview", "variables": {}, "branch": "develop" } }',
+      audits:
+        '{ "web": { "runsOn": "ubuntu-24.04" }, "devices": { "android": { "platform": "android" }, "ios-iphone": { "platform": "ios", "runsOn": ["self-hosted", "macos"], "requiredSecrets": ["DEVICE_FARM_KEY"] } } }',
+    });
+    expect(Option.flatMap(Record.get(decoded.environments, "Staging"), (env) => env.branch)).toEqual(Option.some("develop"));
+    expect(decoded.audits).toEqual(
+      Option.some({
+        web: Option.some({ runsOn: Option.some("ubuntu-24.04"), requiredSecrets: Option.none() }),
+        devices: Option.some({
+          android: { platform: "android", runsOn: Option.none(), requiredSecrets: Option.none() },
+          "ios-iphone": {
+            platform: "ios",
+            runsOn: Option.some(["self-hosted", "macos"]),
+            requiredSecrets: Option.some(["DEVICE_FARM_KEY"]),
+          },
+        }),
+      }),
+    );
+  });
+
+  test("rejects reserved or artifact-unsafe device audit target ids", () => {
+    for (const badId of ["web", "base", "", "bad id", "android/pixel", "ios:16"]) {
+      expect(() => decode({ audits: JSON.stringify({ devices: { [badId]: { platform: "android" } } }) })).toThrow();
+    }
   });
 
   test("rejects a variable Expo would not inline, and takes those it would", () => {
@@ -54,18 +83,57 @@ describe("AppExpoSchema", () => {
   });
 });
 
+describe("PackageJsonSchema", () => {
+  const decodePackage = Schema.decodeUnknownSync(Schema.fromJsonString(PackageJsonSchema));
+
+  test("accepts a migrated plan-mode manifest without jive.cicd or get-config", () => {
+    const text = packageJsonText(examplePlanApp(EXAMPLE_CONFIG));
+    expect(text).not.toContain('"cicd"');
+    expect(text).not.toContain("jive:cicd:get-config");
+    expect(text).toContain("jive:cicd:build:plan");
+    expect(decodePackage(text).jive.cicd).toEqual(Option.none());
+  });
+
+  test("still accepts a legacy manifest with jive.cicd and get-config", () => {
+    const text = packageJsonText(exampleApp(EXAMPLE_CONFIG));
+    expect(Option.isSome(decodePackage(text).jive.cicd)).toBe(true);
+  });
+});
+
 describe("crossFieldErrors", () => {
-  const production: EnvironmentConfig = { web: "production", easEnvironment: "production", variables: {} };
+  const production: EnvironmentConfig = { web: "production", easEnvironment: "production", variables: {}, branch: Option.none() };
   const aliased = (alias: string): EnvironmentConfig => ({ ...production, web: { alias } });
 
-  const { cicd } = exampleApp(EXAMPLE_CONFIG).jive;
-  const deploying = (...environments: readonly [string, ...ReadonlyArray<string>]): CicdConfig => ({
-    ...cicd,
-    deploy: { ...cicd.deploy, branches: { main: environments }, previews: false },
-  });
+  const cicd = Option.getOrThrow(exampleApp(EXAMPLE_CONFIG).jive.cicd);
+  const deploying = (...environments: readonly [string, ...ReadonlyArray<string>]): Option.Option<CicdConfig> =>
+    Option.some({
+      ...cicd,
+      deploy: { ...cicd.deploy, branches: { main: environments }, previews: false },
+    });
   const ANDROID: AppExpoConfig = { ...EXAMPLE_CONFIG, native: { platforms: ["android"], distribution: "internal" }, preview: Option.none() };
   const configuring = (environments: AppExpoConfig["environments"]): AppExpoConfig => ({ ...ANDROID, environments });
   const PRODUCTION = configuring({ Production: production });
+
+  test("accepts a migrated manifest without jive.cicd", () => {
+    expect(crossFieldErrors(Option.none(), PRODUCTION)).toEqual([]);
+  });
+
+  test("rejects device audit targets whose platform is not enabled in native.platforms", () => {
+    const withIosAudit: AppExpoConfig = {
+      ...PRODUCTION,
+      audits: Option.some({
+        web: Option.none(),
+        devices: Option.some({
+          android: { platform: "android", runsOn: Option.none(), requiredSecrets: Option.none() },
+          "ios-iphone": { platform: "ios", runsOn: Option.none(), requiredSecrets: Option.none() },
+        }),
+      }),
+    };
+    expect(crossFieldErrors(Option.none(), withIosAudit)).toEqual([
+      'jive.app-expo.audits.devices["ios-iphone"] audits "ios", which is not in jive.app-expo.native.platforms',
+    ]);
+    expect(crossFieldErrors(Option.none(), { ...withIosAudit, native: { platforms: ["android", "ios"], distribution: "internal" } })).toEqual([]);
+  });
 
   test("accepts a manifest whose environments match its branches", () => {
     expect(crossFieldErrors(deploying("Production"), PRODUCTION)).toEqual([]);
@@ -79,11 +147,11 @@ describe("crossFieldErrors", () => {
   });
 
   test("requires the preview block exactly when previews are on", () => {
-    const production = deploying("Production");
-    expect(crossFieldErrors({ ...production, deploy: { ...production.deploy, previews: true } }, PRODUCTION)).toEqual([
+    const prodCicd = Option.getOrThrow(deploying("Production"));
+    expect(crossFieldErrors(Option.some({ ...prodCicd, deploy: { ...prodCicd.deploy, previews: true } }), PRODUCTION)).toEqual([
       "cicd.deploy.previews is true, so jive.app-expo.preview must be set",
     ]);
-    expect(crossFieldErrors(production, { ...PRODUCTION, preview: EXAMPLE_CONFIG.preview })).toEqual([
+    expect(crossFieldErrors(Option.some(prodCicd), { ...PRODUCTION, preview: EXAMPLE_CONFIG.preview })).toEqual([
       "cicd.deploy.previews is false, so jive.app-expo.preview must be null",
     ]);
   });
@@ -94,6 +162,9 @@ describe("crossFieldErrors", () => {
       'jive.app-expo.domain serves production, so one environment must have "web": "production"',
     ]);
     expect(crossFieldErrors(deploying("Production"), onDomain(PRODUCTION))).toEqual([]);
+    expect(crossFieldErrors(Option.none(), onDomain(configuring({ Staging: aliased("staging") })))).toEqual([
+      'jive.app-expo.domain serves production, so one environment must have "web": "production"',
+    ]);
   });
 
   test("allows one production environment and one environment per alias", () => {
@@ -103,8 +174,9 @@ describe("crossFieldErrors", () => {
     ]);
   });
 
-  test("requires the Expo token among the secrets the pipeline passes to the hooks", () => {
-    expect(crossFieldErrors({ ...deploying("Production"), requiredSecrets: ["NPM_TOKEN"] }, PRODUCTION).join("\n")).toContain(
+  test("requires the Expo token among the secrets the pipeline passes to the hooks when jive.cicd is present", () => {
+    const prodCicd = Option.getOrThrow(deploying("Production"));
+    expect(crossFieldErrors(Option.some({ ...prodCicd, requiredSecrets: ["NPM_TOKEN"] }), PRODUCTION).join("\n")).toContain(
       'cicd.requiredSecrets must include "EXPO_TOKEN"',
     );
   });

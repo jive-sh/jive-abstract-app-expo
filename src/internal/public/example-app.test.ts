@@ -13,13 +13,14 @@ export const EXAMPLE_CONFIG: AppExpoConfig = {
   domain: Option.none(),
   native: { platforms: [], distribution: "internal" },
   environments: {
-    Staging: { web: { alias: "staging" }, easEnvironment: "preview", variables: { EXPO_PUBLIC_LABEL: "Staging" } },
-    Production: { web: "production", easEnvironment: "production", variables: { EXPO_PUBLIC_LABEL: "Production" } },
+    Staging: { web: { alias: "staging" }, easEnvironment: "preview", variables: { EXPO_PUBLIC_LABEL: "Staging" }, branch: Option.none() },
+    Production: { web: "production", easEnvironment: "production", variables: { EXPO_PUBLIC_LABEL: "Production" }, branch: Option.none() },
   },
   preview: Option.some({ easEnvironment: "preview", variables: { EXPO_PUBLIC_LABEL: "Preview" } }),
+  audits: Option.none(),
 };
 
-/** An app whose `jive["app-expo"]` block is `config`. */
+/** A transitional app whose `jive["app-expo"]` block is `config` and still carries `jive.cicd` + `get-config`. */
 export function exampleApp(config: AppExpoConfig): PackageJson {
   return {
     $schema: "./package.schema.json",
@@ -43,12 +44,42 @@ export function exampleApp(config: AppExpoConfig): PackageJson {
     peerDependenciesMeta: Option.none(),
     publishConfig: Option.none(),
     jive: {
-      cicd: {
+      cicd: Option.some({
         deploy: { verb: "Deploy to", branches: { main: ["Staging", "Production"] }, previews: true, sequentially: true },
         runsOnPullRequests: true,
         runsOn: "ubuntu-latest",
         requiredSecrets: ["EXPO_TOKEN"],
-      },
+      }),
+      [ABSTRACT_KEY]: config,
+    },
+  };
+}
+
+/** A migrated plan-mode app whose `jive["app-expo"]` block is `config`, with `jive:cicd:build:plan` and no `jive.cicd`. */
+export function examplePlanApp(config: AppExpoConfig): PackageJson {
+  return {
+    $schema: "./package.schema.json",
+    name: "my-app",
+    version: "1.0.0",
+    license: "MIT",
+    description: Option.none(),
+    type: Option.none(),
+    private: Option.none(),
+    scripts: {
+      "jive:cicd:build:plan": "jive-app-expo cicd build-plan",
+      "jive:cicd:build": "jive-app-expo cicd build",
+      "jive:cicd:audit": "jive-app-expo cicd audit",
+      "jive:cicd:deploy:plan": "jive-app-expo cicd deploy-plan",
+      "jive:cicd:upload-artifacts": "jive-app-expo cicd upload-artifacts",
+      "jive:cicd:deploy": "jive-app-expo cicd deploy",
+    },
+    dependencies: Option.none(),
+    devDependencies: Option.none(),
+    peerDependencies: Option.none(),
+    peerDependenciesMeta: Option.none(),
+    publishConfig: Option.none(),
+    jive: {
+      cicd: Option.none(),
       [ABSTRACT_KEY]: config,
     },
   };

@@ -56,4 +56,5 @@ The app is web-only until `jive["app-expo"].native.platforms` names a platform (
 on, set in `app.json`: `expo.runtimeVersion` to `{"policy": "appVersion"}`, `expo.updates.url` to
 `https://u.expo.dev/<projectId>`, and `expo.android.package` (or `expo.ios.bundleIdentifier`). Then add
 `expo-updates` (`bunx expo install expo-updates`). Each deploy then builds the app once per runtime version on EAS
-Build and publishes every push as an EAS Update; the abstract's README has the details.
+Build and publishes every push as an EAS Update, and you can optionally add `jive["app-expo"].audits.devices` to run
+Android/iOS Maestro audits in parallel CI legs; the abstract's README has the details.

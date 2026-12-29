@@ -1,18 +1,22 @@
-import { Effect, Option } from "effect";
+import { Effect, FileSystem, Option, pipe } from "effect";
+import { join } from "node:path";
+import { BUILD_TARGET_ENV_VAR_NAME, resolveBuildTarget } from "../../common/build-target";
+import { makeCicdCommand } from "../../common/command";
+import { environmentVariable } from "../../common/environment";
+import { webExportDir } from "../../common/web-export";
 import { appConfigErrors } from "../../eas-project/requirements";
-import { GENERATED_APP_CONFIG_FILE, renderAppConfig } from "../../linking/app-config";
 import { deployableEnvironments } from "../../hosting/web-target";
+import { GENERATED_APP_CONFIG_FILE, renderAppConfig } from "../../linking/app-config";
 import { appExpoModules } from "../../modules";
 import { renderEasJson } from "../../native/eas-json";
 import { ABSTRACT_KEY } from "../../public/manifest";
-import { makeCicdCommand } from "../../common/command";
-import { webExportDir } from "../../common/web-export";
 
 export const build = makeCicdCommand(
   "build",
-  "check the app is ready to deploy, write eas.json and the universal links config, and export the web app once per environment",
+  "check the app is ready to deploy, write eas.json and the universal links config, and export the web app once per environment (target-aware via JIVE_BUILD_TARGET)",
   function* () {
     const config = (yield* (yield* appExpoModules.Package).load()).jive[ABSTRACT_KEY];
+    const target = yield* resolveBuildTarget(config, environmentVariable(BUILD_TARGET_ENV_VAR_NAME));
     const expo = yield* appExpoModules.Expo;
 
     // Written first, so the checks below, the exports and every later Expo and EAS command read the same config.
@@ -33,6 +37,31 @@ export const build = makeCicdCommand(
     if (config.native.platforms.length > 0) {
       yield* (yield* appExpoModules.Eas).writeConfig(renderEasJson(config));
       yield* Effect.log(`Wrote eas.json with a build profile per environment: ${Object.keys(config.environments).join(", ")}`);
+    }
+
+    if (target._tag === "Device") {
+      yield* Effect.log(`Skipping web exports for device audit target ${target.id} (${target.platform})`);
+      yield* Effect.log(`Build complete (${target.id})`);
+      return;
+    }
+
+    if (target._tag === "Base") {
+      const fs = yield* FileSystem.FileSystem;
+      const missing: Array<string> = [];
+      for (const { name } of deployableEnvironments(config)) {
+        const indexHtml = join(webExportDir(name), "index.html");
+        const exists = yield* pipe(
+          fs.exists(indexHtml),
+          Effect.mapError((e) => `Cannot check for ${indexHtml}: ${e.message}`),
+        );
+        if (!exists) missing.push(`${name} (${indexHtml})`);
+      }
+      if (missing.length > 0) {
+        return yield* Effect.fail(`Missing web export for ${missing.join(", ")} during base assembly; ensure the "web" build target ran and uploaded dist/`);
+      }
+      yield* Effect.log("Preserved existing web exports in dist/web for base assembly");
+      yield* Effect.log("Build complete (base)");
+      return;
     }
 
     // One export per environment, because each inlines its own variables; deploy then uploads the one it needs.

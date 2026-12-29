@@ -49,10 +49,10 @@ building or passing its own audit fails this package's audit.
 
 ## Vocabulary
 
-- **Environment**: a deploy target named in `jive.cicd.deploy.branches`, such as `Staging` or `Production`.
-  Jive's pipeline runs `jive:cicd:deploy` once per environment (see
+- **Environment**: a deploy target named in `jive["app-expo"].environments`, such as `Staging` or `Production`.
+  Jive's pipeline runs `jive:cicd:deploy` once per environment planned by `jive:cicd:deploy:plan` (see
   [the CI/CD contract](https://github.com/jive-sh/jive/blob/main/CICD_API.md)). A pull request deploys the
-  environment `Preview`.
+  environment `Preview` when `jive["app-expo"].preview` is set.
 - **Subdomain**: the EAS Hosting *preview subdomain name*. Production is served at
   `https://<subdomain>.expo.app`. EAS reserves it on the first deploy and it can never be reused
   ([deployments and aliases](https://docs.expo.dev/eas/hosting/deployments-and-aliases/#preview-subdomain-name)).
@@ -70,7 +70,7 @@ building or passing its own audit fails this package's audit.
   "version": "1.0.0",
   "license": "MIT",
   "scripts": {
-    "jive:cicd:get-config": "jive-app-expo cicd get-config",
+    "jive:cicd:build:plan": "jive-app-expo cicd build-plan",
     "jive:cicd:build": "jive-app-expo cicd build",
     "jive:cicd:audit": "jive-app-expo cicd audit",
     "jive:cicd:deploy:plan": "jive-app-expo cicd deploy-plan",
@@ -79,14 +79,8 @@ building or passing its own audit fails this package's audit.
     "dev": "jive-app-expo dev"
   },
   "dependencies": { "expo": "~58.0.19" },
-  "devDependencies": { "@types/bun": "^1.5.0", "eas-cli": "^25.3.0", "jive-abstract-app-expo": "^0.14.0", "playwright": "^1.66.1", "typescript": "~6.0.3" },
+  "devDependencies": { "@types/bun": "^1.5.0", "eas-cli": "^25.3.0", "jive-abstract-app-expo": "^0.17.0", "playwright": "^1.66.1", "typescript": "~6.0.3" },
   "jive": {
-    "cicd": {
-      "deploy": { "verb": "Deploy to", "branches": { "main": ["Staging", "Production"] }, "previews": true, "sequentially": true },
-      "runsOnPullRequests": true,
-      "runsOn": "ubuntu-latest",
-      "requiredSecrets": ["EXPO_TOKEN"]
-    },
     "app-expo": {
       "web": { "subdomain": "my-app" },
       "domain": null,
@@ -103,29 +97,40 @@ building or passing its own audit fails this package's audit.
           "variables": { "EXPO_PUBLIC_SERVER_URL": "https://api.example.com" }
         }
       },
-      "preview": { "easEnvironment": "preview", "variables": { "EXPO_PUBLIC_SERVER_URL": "https://staging-api.example.com" } }
+      "preview": { "easEnvironment": "preview", "variables": { "EXPO_PUBLIC_SERVER_URL": "https://staging-api.example.com" } },
+      "audits": {
+        "devices": {
+          "android": { "platform": "android" }
+        }
+      }
     }
   }
 }
 ```
 
-Every field is required, so the schema shows everything you can configure. `jive-app-expo dev` keeps
-`package.schema.json` current, so your editor checks the block as you type it. The hooks also enforce rules
-that span fields:
+Migrated Expo apps define `jive:cicd:build:plan` and omit `jive.cicd` and `jive:cicd:get-config` from `package.json`:
+`build:plan` chooses the parallel build/audit matrix legs and `assemble` runner, and unified `deploy:plan` schedules
+each matching environment sequentially with `EXPO_TOKEN` scoped strictly to deploy jobs (never exposed to build or
+assemble jobs). Unmigrated apps that still define `jive:cicd:get-config` and `jive.cicd` continue to work during
+transition.
 
-- Every environment in `cicd.deploy.branches` has an entry in `environments`, and every entry is deployed by
-  some branch.
-- `preview` is set exactly when `cicd.deploy.previews` is true.
+`jive-app-expo dev` keeps `package.schema.json` current, so your editor checks the block as you type it. The hooks
+also enforce rules that span fields:
+
+- Each environment in `environments` deploys on its `branch` (defaulting to `"main"`) in declared order; `Preview` is
+  configured under `preview` (null disables pull-request previews).
 - At most one environment is `"production"`, and no two environments share an alias.
 - `domain` is null or a bare lowercase hostname (`app.example.com`, never `https://…`), and when set
   one environment is `"production"`, since that is the deployment the domain serves.
-- `cicd.requiredSecrets` includes `EXPO_TOKEN`, because the pipeline passes the hooks only the secrets
-  listed there.
 - With native platforms on, each environment's name in lowercase is a valid EAS Update channel, and no two
   environments share one.
+- Every entry in `audits.devices` must target a platform present in `native.platforms`, with a non-empty,
+  artifact-safe target id other than `"web"` or `"base"`.
 - `variables` holds only `EXPO_PUBLIC_` names, the only ones Expo inlines into the app
   ([environment variables](https://docs.expo.dev/guides/environment-variables/)). They ship inside the app,
   so they are never secrets.
+- When a transitional `jive.cicd` block is still present, `cicd.deploy.branches`, `cicd.deploy.previews`, and
+  `cicd.requiredSecrets` (including `EXPO_TOKEN`) are validated against `jive["app-expo"]`.
 
 The app's own Expo config (`app.json` or `app.config.*`) must also:
 
@@ -194,12 +199,28 @@ An app moving from a version before 0.11.0, whose audit checked only the web exp
 
 | Hook | Behavior |
 | --- | --- |
-| `get-config` | Prints the validated `jive` block as JSON. |
-| `build` | Writes `app.config.cjs` when a domain and native platforms are set (and removes one an earlier build wrote otherwise), checks `package.json` and the Expo config, writes `eas.json` when native platforms are on, and runs `expo export --platform web` once per environment into `dist/web/<environment>`, with that environment's variables. It never contacts EAS. |
-| `audit` | Type-checks, unit-tests, lints and format-checks the app's own code ([What the audit needs](#what-the-audit-needs)), checks every environment has a web export, and then runs affected web E2E tests (`e2e/**/*.e2e.ts`, via Playwright) and affected native E2E flows (`e2e/native/**/*.yaml`, via Maestro for each configured native platform) ([End-to-end tests](#end-to-end-tests)). When `JIVE_CI_STEP_TIMINGS_FILE` is set, records `audit:web-export-check`, `audit:e2e-web`, and `audit:e2e-native` alongside `jive-abstract-library`'s audit sub-steps. |
-| `deploy:plan` | Plans a deploy (`{"deploy":true,"url":…}`) to the environment's web URL, derived from configuration alone (table below). |
-| `upload-artifacts` | Nothing; the pipeline's artifact already carries `dist/`. |
+| `build:plan` | Validates `package.json` and prints the CI/CD `BuildPlan` JSON: always the primary `web` build & audit leg (defaulting to `ubuntu-latest`, `requiredSecrets: []`), plus one parallel matrix leg per entry in `jive["app-expo"].audits.devices` (defaulting to `ubuntu-latest` for `android` and `macos-latest` for `ios`), plus the post-matrix `assemble` runner. |
+| `build` | Target-aware via `JIVE_BUILD_TARGET`. Always writes `app.config.cjs` when a domain and native platforms are set (or removes a stale generated one), checks `package.json` and the Expo config, and writes `eas.json` when native platforms are on. When `JIVE_BUILD_TARGET` is unset (local dev) or `"web"`, exports the web app into `dist/web/<environment>` for every deployable environment. When `JIVE_BUILD_TARGET` is `"base"` (the `assemble` job), verifies and preserves the downloaded `dist/web/` exports without wiping or re-exporting them. When `JIVE_BUILD_TARGET` names a device-audit target (e.g. `"android"` or `"ios"`), skips web exports. Never contacts EAS. |
+| `audit` | Target-aware via `JIVE_BUILD_TARGET`. When unset (local dev), runs the full library audit ([What the audit needs](#what-the-audit-needs)), checks every web export, and runs affected Playwright web E2E and Maestro native E2E suites. On `"web"`, runs the full library audit, web export check, Playwright web E2E, and Maestro E2E only for native platforms not covered by a dedicated `audits.devices` leg. On a device-audit target (e.g. `"android"`, `"ios"`, or a named device entry in `audits.devices`), skips library/web checks and runs only that target's affected Maestro flows. On `"base"`, verifies every web export exists. When `JIVE_CI_STEP_TIMINGS_FILE` is set, records `audit:web-export-check`, `audit:e2e-web`, and `audit:e2e-native` alongside `jive-abstract-library`'s audit sub-steps. |
+| `deploy:plan` | When `JIVE_DEPLOY_ENVIRONMENT` is unset (unified `plan` mode), prints a `UnifiedDeployPlan` scheduling every environment matching the run's branch/event (`Deploy <environment>`, `runsOn`, `requiredSecrets: ["EXPO_TOKEN"]`, sequential ordering). When `JIVE_DEPLOY_ENVIRONMENT` is set (transitional legacy mode), prints `{"deploy":true,"url":…}` for that single environment. |
+| `upload-artifacts` | Nothing; the pipeline's artifact already carries `dist/`, `app.config.cjs`, and `eas.json`. |
 | `deploy` | In order: for each native platform, runs `eas build` if no build of the environment's profile exists for the runtime version; with `"distribution": "internal"`, waits for that build to finish, proves in an Android emulator that a new Android build upgrades the one `install-links.json` names today (below), and writes `install-links.json` into the export; with a domain, writes the domain's `.well-known` files into the export; runs `eas deploy` for the export and fails if EAS reports a URL other than the one `deploy:plan` printed; for production with a domain, registers it on the EAS project and reports its DNS records; last, runs `eas update` to the environment's channel for each native platform, bundling into `dist/eas-update` so the other environments' web exports survive. Previews skip the native steps. |
+| `get-config` | Transitional fallback for unmigrated apps that still define `jive.cicd`; prints the validated `jive` block as JSON and fails if `jive.cicd` is omitted. |
+
+### Parallel device audits (`audits.devices`)
+
+An app with native platforms can split device E2E audits onto dedicated parallel CI runners via `jive["app-expo"].audits.devices`:
+
+```jsonc
+"audits": {
+  "devices": {
+    "android": { "platform": "android" },
+    "ios": { "platform": "ios" }
+  }
+}
+```
+
+Each key becomes a parallel `Build & Audit (<id>)` matrix leg in `jive:cicd:build:plan` (defaulting to `ubuntu-latest` for Android and `macos-latest` for iOS, or a custom `runsOn` runner/label group for specific device profiles such as `"android-pixel-8"` or `"ios-iphone-16"`). The primary `web` leg runs type-check, unit tests, lint, formatting, web exports, and Playwright web E2E while deferring Maestro flows for any platform covered by `audits.devices` to its dedicated leg(s). After all legs pass, `Assemble & Plan Deploy` downloads `dist/web/` from the `web` leg, runs `JIVE_BUILD_TARGET=base` to regenerate `app.config.cjs`/`eas.json` while preserving `dist/web/`, and invokes unified `jive:cicd:deploy:plan`.
 
 Where each environment's web app is served:
 

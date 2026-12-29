@@ -114,7 +114,28 @@ describe("an app made from src/template", () => {
     expect(run("git", "init", "--quiet", ".").exitCode).toBe(0);
   });
 
-  test("builds a web export drawn with Tamagui, and passes its audit including real Playwright web E2E as created", () => {
+  test("builds a web export drawn with Tamagui, plans builds and deploys, and passes its audit including real Playwright web E2E as created", () => {
+    const buildPlan = run("bun", "run", "jive:cicd:build:plan");
+    expect(buildPlan.exitCode, buildPlan.output).toBe(0);
+    expect(buildPlan.output).toContain('"id":"web"');
+
+    const deployPlan = runWithEnv(
+      {
+        JIVE_PIPELINE_CONTEXT: JSON.stringify({
+          provider: "Github",
+          repository: { owner: "jive-sh", name: APP_NAME },
+          sourceBranch: "main",
+          sourceCommitSha: "1a2b3c4d5e6f708192a3b4c5d6e7f80912345678",
+          event: { type: "COMMIT" },
+        }),
+      },
+      "bun",
+      "run",
+      "jive:cicd:deploy:plan",
+    );
+    expect(deployPlan.exitCode, deployPlan.output).toBe(0);
+    expect(deployPlan.output).toContain('"name":"Deploy Production"');
+
     const build = run("bun", "run", "jive:cicd:build");
     expect(build.exitCode, build.output).toBe(0);
     const bundleDir = join(APP_DIR, "dist", "web", "Production", "_expo", "static", "js", "web");

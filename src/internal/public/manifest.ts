@@ -1,14 +1,15 @@
 import { Option, Schema } from "effect";
-import { makeJivePackageJsonSchema, type CicdConfig } from "jive-abstract-library";
+import { RunsOn, makeJivePackageJsonSchema, type CicdConfig } from "jive-abstract-library";
 import { CHANNEL_PATTERN, nativeChannel } from "../native/eas-json";
 
 /**
  * The shape a package.json must have to be built and deployed by this abstract: everything every Jive
- * package has, plus the `app-expo` block beside `cicd` under `jive`. The dev server renders it to
- * `package.schema.json` for the editor, and every hook decodes against it.
+ * package has, plus the `app-expo` block under `jive` (alongside the optional transitional `cicd` block for
+ * unmigrated apps). The dev server renders it to `package.schema.json` for the editor, and every hook decodes
+ * against it.
  */
 
-/** The environment Jive's pipeline deploys for a pull request, when `cicd.deploy.previews` is on. */
+/** The environment Jive's pipeline deploys for a pull request, when `preview` is configured. */
 export const PREVIEW_ENVIRONMENT = "Preview";
 
 /** The secret an app extending this abstract must give its pipeline: an Expo access token for its EAS project. */
@@ -16,6 +17,20 @@ export const EXPO_TOKEN_SECRET = "EXPO_TOKEN";
 
 /** The key this abstract's block has under `jive`, and the `<kind>` in `jive-abstract-<kind>`. */
 export const ABSTRACT_KEY = "app-expo";
+
+/** Primary build/audit target id emitted by `jive-app-expo cicd build-plan`. */
+export const WEB_BUILD_TARGET = "web";
+
+/** Post-matrix assembly target id passed by Jive's `assemble` job (`JIVE_BUILD_TARGET=base`). */
+export const BASE_BUILD_TARGET = "base";
+
+/** Default GitHub Actions runner for web builds, assembly, Android device audits, and deploys. */
+export const DEFAULT_BUILD_RUNNER = "ubuntu-latest";
+
+/** Default branch that deploys configured environments when `jive.cicd` is omitted. */
+export const DEFAULT_DEPLOY_BRANCH = "main";
+
+const ARTIFACT_UNSAFE_PATTERN = /[/\\:"<>|*?\s]/;
 
 /**
  * A lowercase DNS label, the form EAS Hosting accepts for preview subdomains and aliases. eas-cli lowercases
@@ -78,6 +93,9 @@ const EnvironmentSchema = Schema.Struct({
   web: WebTarget,
   easEnvironment: EasEnvironment,
   variables: Variables,
+  branch: Schema.OptionFromOptionalKey(Schema.NonEmptyString).annotate({
+    description: 'Branch that deploys this environment in unified plan mode. Defaults to "main".',
+  }),
 });
 export type EnvironmentConfig = Schema.Schema.Type<typeof EnvironmentSchema>;
 
@@ -90,6 +108,12 @@ export type PreviewConfig = Schema.Schema.Type<typeof PreviewSchema>;
 export const NativePlatform = Schema.Literals(["android", "ios"]);
 export type NativePlatform = Schema.Schema.Type<typeof NativePlatform>;
 
+/** Default GitHub Actions runner per native platform for parallel device-audit matrix legs. */
+export const DEFAULT_DEVICE_AUDIT_RUNNERS: Readonly<Record<NativePlatform, string>> = {
+  android: "ubuntu-latest",
+  ios: "macos-latest",
+};
+
 const NativeSchema = Schema.Struct({
   platforms: Schema.Array(NativePlatform).annotate({
     description:
@@ -101,6 +125,57 @@ const NativeSchema = Schema.Struct({
   }),
 });
 export type NativeConfig = Schema.Schema.Type<typeof NativeSchema>;
+
+export function isValidDeviceAuditId(id: string): boolean {
+  return id.length > 0 && id !== WEB_BUILD_TARGET && id !== BASE_BUILD_TARGET && !ARTIFACT_UNSAFE_PATTERN.test(id);
+}
+
+export const DeviceAuditTargetSchema = Schema.Struct({
+  platform: NativePlatform.annotate({
+    description: 'Native platform audited on this matrix leg ("android" or "ios").',
+  }),
+  runsOn: Schema.OptionFromOptionalKey(RunsOn).annotate({
+    description: 'GitHub Actions runner for this device audit leg. Defaults to "ubuntu-latest" for android and "macos-latest" for ios.',
+  }),
+  requiredSecrets: Schema.OptionFromOptionalKey(Schema.Array(Schema.NonEmptyString)).annotate({
+    description: "Secrets needed by this device audit leg, if any. Defaults to [].",
+  }),
+});
+export type DeviceAuditTargetConfig = Schema.Schema.Type<typeof DeviceAuditTargetSchema>;
+
+const WebAuditSchema = Schema.Struct({
+  runsOn: Schema.OptionFromOptionalKey(RunsOn).annotate({
+    description: 'GitHub Actions runner for the primary "web" build and audit leg. Defaults to "ubuntu-latest".',
+  }),
+  requiredSecrets: Schema.OptionFromOptionalKey(Schema.Array(Schema.NonEmptyString)).annotate({
+    description: 'Secrets needed by the primary "web" build and audit leg, if any. Defaults to [].',
+  }),
+});
+export type WebAuditConfig = Schema.Schema.Type<typeof WebAuditSchema>;
+
+const DeviceAuditsRecord = Schema.Record(Schema.String, DeviceAuditTargetSchema)
+  .check(
+    Schema.makeFilter((devices: Readonly<Record<string, DeviceAuditTargetConfig>>) => {
+      const rejected = Object.keys(devices).filter((id) => !isValidDeviceAuditId(id));
+      return rejected.length === 0
+        ? true
+        : `${rejected.map((id) => `"${id}"`).join(", ")}: device audit target id must be non-empty, not "${WEB_BUILD_TARGET}" or "${BASE_BUILD_TARGET}", and contain no whitespace or artifact-unsafe characters (/ \\ : " < > | * ?)`;
+    }),
+  )
+  .annotate({
+    description:
+      'Additional parallel device-audit matrix legs run alongside the primary "web" leg, keyed by target id (e.g. {"android": {"platform": "android"}, "ios": {"platform": "ios"}} or named device profiles like "android-pixel-8").',
+  });
+
+export const AuditsSchema = Schema.Struct({
+  web: Schema.OptionFromOptionalKey(WebAuditSchema).annotate({
+    description: 'Optional runner and secret overrides for the primary "web" build and audit leg.',
+  }),
+  devices: Schema.OptionFromOptionalKey(DeviceAuditsRecord).annotate({
+    description: "Optional device-audit matrix legs run in parallel with the web leg.",
+  }),
+});
+export type AuditsConfig = Schema.Schema.Type<typeof AuditsSchema>;
 
 /** Everything this abstract owns in an extending package's manifest. */
 export const AppExpoSchema = Schema.Struct({
@@ -116,42 +191,51 @@ export const AppExpoSchema = Schema.Struct({
   }),
   native: NativeSchema,
   environments: Schema.Record(Schema.String, EnvironmentSchema).annotate({
-    description: 'One entry for every environment named in cicd.deploy.branches, keyed by that name, e.g. {"Production": {...}}.',
+    description:
+      'Deployable environments keyed by name, e.g. {"Production": {...}}. In unified plan mode each environment deploys on its branch (default "main").',
   }),
   preview: Schema.OptionFromNullOr(PreviewSchema).annotate({
-    description: 'Configuration for the "Preview" environment a pull request deploys. Required when cicd.deploy.previews is true and null when it is false.',
+    description: 'Configuration for the "Preview" environment deployed for pull requests, or null to disable preview deployments.',
+  }),
+  audits: Schema.OptionFromOptionalKey(AuditsSchema).annotate({
+    description:
+      'Optional CI build and device-audit matrix configuration. Omit for a single "web" leg on ubuntu-latest, or add entries under "devices" to run parallel Android/iOS device-audit legs.',
   }),
 });
 export type AppExpoConfig = Schema.Schema.Type<typeof AppExpoSchema>;
 
 /**
- * Rules that span `cicd` and `app-expo`, which no field-level check can see. Returned as a message per broken
- * rule so a manifest that breaks several is fixed in one pass.
+ * Rules that span `app-expo` fields (and transitional `cicd` when present), which no field-level check can see.
+ * Returned as a message per broken rule so a manifest that breaks several is fixed in one pass.
  */
-export function crossFieldErrors(cicd: CicdConfig, appExpo: AppExpoConfig): ReadonlyArray<string> {
+export function crossFieldErrors(maybeCicd: Option.Option<CicdConfig>, appExpo: AppExpoConfig): ReadonlyArray<string> {
   const errors: Array<string> = [];
-  const deployed = new Set(Object.values(cicd.deploy.branches).flat());
   const configured = new Set(Object.keys(appExpo.environments));
 
-  for (const name of deployed) {
-    if (!configured.has(name)) errors.push(`cicd.deploy.branches deploys "${name}", which has no entry in jive.${ABSTRACT_KEY}.environments`);
+  if (Option.isSome(maybeCicd)) {
+    const cicd = maybeCicd.value;
+    const deployed = new Set(Object.values(cicd.deploy.branches).flat());
+    for (const name of deployed) {
+      if (!configured.has(name)) errors.push(`cicd.deploy.branches deploys "${name}", which has no entry in jive.${ABSTRACT_KEY}.environments`);
+    }
+    for (const name of configured) {
+      if (!deployed.has(name)) errors.push(`jive.${ABSTRACT_KEY}.environments has "${name}", which no branch in cicd.deploy.branches deploys`);
+    }
+    if (!Option.exists(Option.fromUndefinedOr(cicd.requiredSecrets), (secrets) => secrets.includes(EXPO_TOKEN_SECRET))) {
+      errors.push(
+        `cicd.requiredSecrets must include "${EXPO_TOKEN_SECRET}": every deploy runs EAS CLI, which authenticates with that access token (https://docs.expo.dev/accounts/programmatic-access/), and the pipeline only passes listed secrets to the hooks`,
+      );
+    }
+    if (cicd.deploy.previews && Option.isNone(appExpo.preview)) {
+      errors.push(`cicd.deploy.previews is true, so jive.${ABSTRACT_KEY}.preview must be set`);
+    }
+    if (!cicd.deploy.previews && Option.isSome(appExpo.preview)) {
+      errors.push(`cicd.deploy.previews is false, so jive.${ABSTRACT_KEY}.preview must be null`);
+    }
   }
-  for (const name of configured) {
-    if (!deployed.has(name)) errors.push(`jive.${ABSTRACT_KEY}.environments has "${name}", which no branch in cicd.deploy.branches deploys`);
-  }
-  if (!Option.exists(Option.fromUndefinedOr(cicd.requiredSecrets), (secrets) => secrets.includes(EXPO_TOKEN_SECRET))) {
-    errors.push(
-      `cicd.requiredSecrets must include "${EXPO_TOKEN_SECRET}": every deploy runs EAS CLI, which authenticates with that access token (https://docs.expo.dev/accounts/programmatic-access/), and the pipeline only passes listed secrets to the hooks`,
-    );
-  }
+
   if (configured.has(PREVIEW_ENVIRONMENT)) {
     errors.push(`"${PREVIEW_ENVIRONMENT}" is the pull request environment; configure it under jive.${ABSTRACT_KEY}.preview`);
-  }
-  if (cicd.deploy.previews && Option.isNone(appExpo.preview)) {
-    errors.push(`cicd.deploy.previews is true, so jive.${ABSTRACT_KEY}.preview must be set`);
-  }
-  if (!cicd.deploy.previews && Option.isSome(appExpo.preview)) {
-    errors.push(`cicd.deploy.previews is false, so jive.${ABSTRACT_KEY}.preview must be null`);
   }
 
   if (appExpo.native.platforms.length > 0) {
@@ -161,6 +245,15 @@ export function crossFieldErrors(cicd: CicdConfig, appExpo: AppExpoConfig): Read
     }
     for (const [channel, names] of Map.groupBy(configured, nativeChannel)) {
       if (names.length > 1) errors.push(`${names.map((name) => `"${name}"`).join(", ")} would share the EAS Update channel "${channel}"`);
+    }
+  }
+
+  const maybeDevices = Option.flatMap(appExpo.audits, (audits) => audits.devices);
+  if (Option.isSome(maybeDevices)) {
+    for (const [id, target] of Object.entries(maybeDevices.value)) {
+      if (!appExpo.native.platforms.includes(target.platform)) {
+        errors.push(`jive.${ABSTRACT_KEY}.audits.devices["${id}"] audits "${target.platform}", which is not in jive.${ABSTRACT_KEY}.native.platforms`);
+      }
     }
   }
 
@@ -182,5 +275,5 @@ export function crossFieldErrors(cicd: CicdConfig, appExpo: AppExpoConfig): Read
 export const PackageJsonSchema = makeJivePackageJsonSchema({ [ABSTRACT_KEY]: AppExpoSchema });
 export type PackageJson = Schema.Schema.Type<typeof PackageJsonSchema>;
 
-/** The `jive` block, which `jive:cicd:get-config` prints. */
+/** The `jive` block, which transitional `jive:cicd:get-config` prints. */
 export const JivePackageConfig = PackageJsonSchema.fields.jive;

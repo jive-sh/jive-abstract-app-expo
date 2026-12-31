@@ -1,5 +1,5 @@
 import { describe, expect, test as buntest } from "bun:test";
-import { Effect, FileSystem, Layer, Option, pipe } from "effect";
+import { Effect, FileSystem, Layer, Option, Scope, pipe } from "effect";
 import { effunct, type EffectGen } from "effective-modules";
 import type { PipelineContext } from "jive-abstract-library";
 import { effectTests, failureOf } from "../../common/test-support.test";
@@ -7,6 +7,8 @@ import { Promotion } from "../../hosting/web-target";
 import type { PublishedInstallLinks } from "../../native/install-links";
 import { EXAMPLE_CONFIG, exampleApp } from "../../public/example-app.test";
 import type { AppExpoConfig, NativePlatform, PackageJson } from "../../public/manifest";
+import { AndroidSdkImpl } from "../android-sdk/impl";
+import type { AndroidDevice } from "../android-sdk/interface";
 import { AndroidUpgradeCheckImpl } from "../android-upgrade-check/impl";
 import { CustomDomainsImpl } from "../custom-domains/impl";
 import { CustomDomainChange, type CustomDomain, type CustomDomainChange as Change } from "../custom-domains/interface";
@@ -16,6 +18,7 @@ import { ExpoImpl } from "../expo/impl";
 import type { AppConfig } from "../expo/interface";
 import { AppExpoModules, appExpoModules } from "../index";
 import { LiveSiteCheckImpl } from "../live-site-check/impl";
+import { OverTheAirCheckImpl } from "../over-the-air-check/impl";
 import { PackageImpl } from "../package/impl";
 import { SigningCredentialsImpl } from "../signing-credentials/impl";
 import { AppleTeam, type AndroidKeystores } from "../signing-credentials/interface";
@@ -79,6 +82,10 @@ interface Scenario {
   readonly buildsEasCannotGive: ReadonlyArray<string>;
   /** The custom domain as EAS describes it once the deploy has registered it. */
   readonly domain: CustomDomain;
+  /** Whether EAS says it published the updates it was asked for. */
+  readonly easReportsUpdates: boolean;
+  /** Why no emulator was seen running the update, when none was. */
+  readonly maybeUpdateProblem: Option.Option<string>;
   /** What the live site serves wrong after the deploy, when it does. */
   readonly maybeLiveSiteProblem: Option.Option<string>;
 }
@@ -96,6 +103,8 @@ const PRODUCTION: Scenario = {
   maybeUpgradeRefusal: Option.none(),
   buildsEasCannotGive: [],
   domain: registeredDomain,
+  easReportsUpdates: true,
+  maybeUpdateProblem: Option.none(),
   maybeLiveSiteProblem: Option.none(),
 };
 const STAGING: Scenario = { ...PRODUCTION, environment: "Staging", servedUrl: "https://my-app--staging.expo.app" };
@@ -106,9 +115,37 @@ interface Call {
   readonly input: unknown;
 }
 
-/** Deploys against fake modules and file system, returning how it ended and every call they saw, in order. */
+const DEVICE: AndroidDevice = {
+  exited: Effect.never,
+  *adb(): EffectGen<string, string> {
+    return "";
+  },
+  *launch(): EffectGen<void, string> {
+    yield* Effect.void;
+  },
+};
+
+/**
+ * Deploys against fake modules and file system, returning how it ended, every call they saw, in order, and what became of
+ * the emulator, which each check in it asks for as the real one does.
+ */
 function deploying(scenario: Scenario) {
   const calls: Array<Call> = [];
+  const emulator: Array<"started" | "stopped"> = [];
+  const androidSdk = AndroidSdkImpl.mockLayer({
+    *startEmulator(): EffectGen<AndroidDevice, string, Scope.Scope> {
+      return yield* Effect.acquireRelease(
+        Effect.sync(() => {
+          emulator.push("started");
+          return DEVICE;
+        }),
+        () =>
+          Effect.sync(() => {
+            emulator.push("stopped");
+          }),
+      );
+    },
+  });
   const record = (method: string, input: unknown) => {
     calls.push({ method, input });
   };
@@ -132,6 +169,7 @@ function deploying(scenario: Scenario) {
     },
     *publishUpdate(request): EffectGen<ReadonlyArray<PublishedUpdate>, string> {
       record("publishUpdate", request);
+      if (!scenario.easReportsUpdates) return [];
       return [{ id: "update", group: "group", platform: request.platform, runtimeVersion: "1.0.0", message: Option.some(request.message) }];
     },
   });
@@ -162,9 +200,17 @@ function deploying(scenario: Scenario) {
     },
   });
   const upgradeCheck = AndroidUpgradeCheckImpl.mockLayer({
-    *prove(request): EffectGen<void, string> {
+    *prove({ emulator: shared, ...request }): EffectGen<void, string> {
       record("proveAndroidUpgrade", request);
+      yield* shared;
       if (Option.isSome(scenario.maybeUpgradeRefusal)) return yield* Effect.fail(scenario.maybeUpgradeRefusal.value);
+    },
+  });
+  const overTheAirCheck = OverTheAirCheckImpl.mockLayer({
+    *prove({ emulator: shared, ...request }): EffectGen<void, string> {
+      record("checkInstalledUpdate", request);
+      yield* shared;
+      if (Option.isSome(scenario.maybeUpdateProblem)) return yield* Effect.fail(scenario.maybeUpdateProblem.value);
     },
   });
   const liveSiteCheck = LiveSiteCheckImpl.mockLayer({
@@ -189,11 +235,13 @@ function deploying(scenario: Scenario) {
         yield* (yield* appExpoModules.Deployer).deploy({ environment: scenario.environment, context: scenario.context });
       })(),
     ),
-    Effect.map((result) => ({ result, calls })),
+    Effect.map((result) => ({ result, calls, emulator })),
     Effect.provide(
       pipe(
         DeployerImpl.Layer,
-        Layer.provide(Layer.mergeAll(eas, credentials, customDomains, siteInstallLinks, upgradeCheck, liveSiteCheck, fileSystem, pkg, expo)),
+        Layer.provide(
+          Layer.mergeAll(eas, credentials, customDomains, siteInstallLinks, androidSdk, upgradeCheck, overTheAirCheck, liveSiteCheck, fileSystem, pkg, expo),
+        ),
       ),
     ),
   );
@@ -253,7 +301,7 @@ describe("deploy", () => {
 
   test("a build already made for the runtime version is reused, and only an update is published", function* () {
     const calls = yield* deploy({ ...PRODUCTION, maybeExistingBuild: Option.some(OLD_BUILD) });
-    expect(methods(calls)).toEqual(["readInstallLinks", "findBuild", "writeFile", "deployWeb", "publishUpdate", "checkLiveSite"]);
+    expect(methods(calls)).toEqual(["readInstallLinks", "findBuild", "writeFile", "deployWeb", "publishUpdate", "checkInstalledUpdate", "checkLiveSite"]);
     expect(inputsOf(calls, "writeFile")).toEqual([
       {
         path: "dist/web/Production/install-links.json",
@@ -323,6 +371,7 @@ describe("deploy of a new Android build", () => {
       "writeFile",
       "deployWeb",
       "publishUpdate",
+      "checkInstalledUpdate",
       "checkLiveSite",
     ]);
     expect(inputsOf(calls, "readInstallLinks")).toEqual([{ siteUrl: "https://my-app.expo.app/" }]);
@@ -339,13 +388,13 @@ describe("deploy of a new Android build", () => {
     expect(methods(calls)).toEqual(["readInstallLinks", "findBuild", "startBuild", "waitForBuild", "proveAndroidUpgrade"]);
   });
 
-  test("a deploy that names the build already named ships an update only, with no emulator", function* () {
+  test("a deploy that names the build already named ships an update only, with no upgrade to prove", function* () {
     const calls = yield* deploy({
       ...PRODUCTION,
       maybeExistingBuild: Option.some(OLD_BUILD),
       maybePublished: publishedBuild("old-build", OLD_BUILD.artifactUrl),
     });
-    expect(methods(calls)).toEqual(["readInstallLinks", "findBuild", "writeFile", "deployWeb", "publishUpdate", "checkLiveSite"]);
+    expect(methods(calls)).toEqual(["readInstallLinks", "findBuild", "writeFile", "deployWeb", "publishUpdate", "checkInstalledUpdate", "checkLiveSite"]);
   });
 
   test("the first build, with no install-links.json served yet, has nothing to upgrade", function* () {
@@ -364,6 +413,7 @@ describe("deploy of a new Android build", () => {
       "writeFile",
       "deployWeb",
       "publishUpdate",
+      "checkInstalledUpdate",
       "checkLiveSite",
     ]);
     expect(inputsOf(calls, "waitForBuild")).toEqual([{ buildId: "new-build" }, { buildId: "installed-build" }]);
@@ -400,6 +450,7 @@ describe("deploy with a custom domain", () => {
       "deployWeb",
       "ensureCustomDomain",
       "publishUpdate",
+      "checkInstalledUpdate",
       "checkLiveSite",
     ]);
     expect(inputsOf(calls, "androidKeystores")).toEqual([{ projectId: PROJECT_ID, packageName: "sh.jive.myapp" }]);
@@ -460,8 +511,69 @@ describe("deploy with a custom domain", () => {
 
   test("with domain null, nothing reads credentials, writes association files or touches the domain", function* () {
     const calls = yield* deploy(PRODUCTION);
-    expect(methods(calls)).toEqual(["readInstallLinks", "findBuild", "startBuild", "waitForBuild", "writeFile", "deployWeb", "publishUpdate", "checkLiveSite"]);
+    expect(methods(calls)).toEqual([
+      "readInstallLinks",
+      "findBuild",
+      "startBuild",
+      "waitForBuild",
+      "writeFile",
+      "deployWeb",
+      "publishUpdate",
+      "checkInstalledUpdate",
+      "checkLiveSite",
+    ]);
     expect(inputsOf(calls, "writeFile")).toEqual([INSTALL_LINKS_WRITTEN]);
+  });
+});
+
+describe("the check that installed apps take the update", () => {
+  const RELEASED = {
+    packageName: "sh.jive.myapp",
+    build: { buildId: "new-build", artifactUrl: "https://expo.dev/artifacts/eas/new-build.apk", runtimeVersion: "1.0.0" },
+    update: { id: "update", runtimeVersion: "1.0.0" },
+  };
+  const checksOf = (scenario: Scenario) => Effect.map(deploy(scenario), (calls) => inputsOf(calls, "checkInstalledUpdate"));
+
+  test("is given the build install-links.json names and the Android update just published", function* () {
+    expect(yield* checksOf(PRODUCTION)).toEqual([RELEASED]);
+    const both: AppExpoConfig = { ...EXAMPLE_CONFIG, native: { platforms: ["ios", "android"], distribution: "internal" } };
+    expect(yield* checksOf({ ...PRODUCTION, app: both })).toEqual([RELEASED]);
+  });
+
+  test("runs for production alone, and only for an app whose Android build an emulator can install", function* () {
+    const ios: AppExpoConfig = { ...EXAMPLE_CONFIG, native: { platforms: ["ios"], distribution: "internal" } };
+    for (const scenario of [STAGING, PREVIEW]) expect(yield* checksOf(scenario)).toEqual([]);
+    for (const app of [EXAMPLE_CONFIG, ios, STORE_APP]) expect(yield* checksOf({ ...PRODUCTION, app })).toEqual([]);
+  });
+
+  test("shares one emulator with the upgrade check, which stops when the deploy ends", function* () {
+    const installed = { buildId: "installed-build", url: Option.none(), runtimeVersion: Option.none(), artifactUrl: Option.some("https://expo.dev/old.apk") };
+    const upgrading = yield* deploying({ ...PRODUCTION, maybePublished: Option.some({ android: Option.some(installed), ios: Option.none() }) });
+    expect(methods(upgrading.calls)).toContain("proveAndroidUpgrade");
+    expect(methods(upgrading.calls)).toContain("checkInstalledUpdate");
+    expect(upgrading.emulator).toEqual(["started", "stopped"]);
+  });
+
+  test("a deploy with nothing to check starts no emulator", function* () {
+    for (const scenario of [STAGING, PREVIEW, { ...PRODUCTION, app: STORE_APP }]) expect((yield* deploying(scenario)).emulator).toEqual([]);
+  });
+
+  test("an update no installed app runs fails the release, and the live site is still checked", function* () {
+    const { result, calls, emulator } = yield* deploying({ ...PRODUCTION, maybeUpdateProblem: Option.some("never ran") });
+    expect(failureOf(result)).toBe("never ran");
+    expect(methods(calls).slice(-3)).toEqual(["publishUpdate", "checkInstalledUpdate", "checkLiveSite"]);
+    expect(emulator).toEqual(["started", "stopped"]);
+  });
+
+  test("a release with both wrong fails with both", function* () {
+    const { result } = yield* deploying({ ...PRODUCTION, maybeUpdateProblem: Option.some("never ran"), maybeLiveSiteProblem: Option.some("no install link") });
+    expect(failureOf(result)).toBe("never ran\nno install link");
+  });
+
+  test("fails when EAS reports no Android update, which no installed app can take", function* () {
+    const { result, calls } = yield* deploying({ ...PRODUCTION, easReportsUpdates: false });
+    expect(failureOf(result)).toBe("The release is published, but EAS reported no Android update in it, so installed apps get none");
+    expect(methods(calls)).not.toContain("checkInstalledUpdate");
   });
 });
 
@@ -515,6 +627,6 @@ describe("the check of the live site", () => {
   test("a live site that is wrong fails the release, once everything is published", function* () {
     const { result, calls } = yield* deploying({ ...PRODUCTION, maybeLiveSiteProblem: Option.some("no install link") });
     expect(failureOf(result)).toBe("no install link");
-    expect(methods(calls).slice(-2)).toEqual(["publishUpdate", "checkLiveSite"]);
+    expect(methods(calls).slice(-3)).toEqual(["publishUpdate", "checkInstalledUpdate", "checkLiveSite"]);
   });
 });

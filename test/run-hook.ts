@@ -2,6 +2,7 @@ import { Array as Arr, Effect, Option, Order, Record, Schema, Semaphore, pipe } 
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join, relative, resolve } from "node:path";
+import { writePulledDatabases, type UpdateRow } from "../src/internal/modules/over-the-air-check/expo-updates-database.test";
 import { CommandCall, CommandResult, FAKES_URL_VARIABLE } from "./fakes/contract";
 
 /**
@@ -37,6 +38,8 @@ export interface HookInput {
   readonly commands: ReadonlyArray<{ readonly matching: string; readonly result: CommandResult }>;
   /** Commands that run until they are killed, by text in their command line. */
   readonly keepsRunning: ReadonlyArray<string>;
+  /** What expo-updates in the emulator has recorded each time the app's databases are copied; the last stands for later copies. */
+  readonly updateRecords: Arr.NonEmptyReadonlyArray<ReadonlyArray<UpdateRow>>;
 }
 
 export interface HookRun {
@@ -89,6 +92,7 @@ async function runAndCheck(input: HookInput, check: (run: HookRun) => void): Pro
   const calls: Array<string> = [];
   // What `eas deploy` uploaded, which the site serves from then on. A hook reads only the site's JSON files.
   let deployed: Readonly<Record<string, string>> = {};
+  let copies = 0;
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
@@ -101,6 +105,11 @@ async function runAndCheck(input: HookInput, check: (run: HookRun) => void): Pro
         const { argv, cwd, variables } = Schema.decodeUnknownSync(CommandCall)(text);
         const commandLine = argv.join(" ");
         const place = cwd === packageDir ? "" : ` in ${cwd}`;
+        if (commandLine.startsWith("adb pull ")) {
+          const rows = Option.getOrElse(Arr.get(input.updateRecords, copies), () => Arr.lastNonEmpty(input.updateRecords));
+          writePulledDatabases({ folder: Option.getOrThrow(Arr.last(argv)), rows });
+          copies += 1;
+        }
         const uploads = commandLine.startsWith("eas deploy ")
           ? pipe(
               Arr.findFirstIndex(argv, (argument) => argument === "--export-dir"),

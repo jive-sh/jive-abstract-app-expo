@@ -9,7 +9,8 @@ A [Jive](https://github.com/jive-sh/jive) abstract for [Expo](https://expo.dev) 
 - **Android and iOS**: every environment is a build profile and an update channel. A deploy starts an
   [EAS Build](https://docs.expo.dev/build/introduction/) only when no build exists for the app's runtime
   version, then publishes the code as an [EAS Update](https://docs.expo.dev/eas-update/introduction/) to that
-  environment's channel.
+  environment's channel. A production release fails unless its newest Android build, installed in an emulator, takes
+  that update.
 - **Domain**: with `domain` set, the production deploy registers it on the EAS project and
   prints the DNS records it needs. With native platforms on, the domain also opens the Android and iOS apps:
   the build configures App Links and universal links, and every web export serves the files that prove the
@@ -79,7 +80,7 @@ building or passing its own audit fails this package's audit.
     "dev": "jive-app-expo dev"
   },
   "dependencies": { "expo": "~58.0.19" },
-  "devDependencies": { "@types/bun": "^1.5.0", "eas-cli": "^25.3.0", "jive-abstract-app-expo": "^0.20.0", "playwright": "^1.66.1", "typescript": "~6.0.3" },
+  "devDependencies": { "@types/bun": "^1.5.0", "eas-cli": "^25.3.0", "jive-abstract-app-expo": "^0.21.0", "playwright": "^1.66.1", "typescript": "~6.0.3" },
   "jive": {
     "app-expo": {
       "web": { "subdomain": "my-app" },
@@ -204,7 +205,7 @@ An app moving from a version before 0.11.0, whose audit checked only the web exp
 | `audit` | Built on `jive-abstract-library`'s `defineAuditCommand` (supporting `--all` and `JIVE_AUDIT_FULL=1` to bypass affected-file scoping) and target-aware via `JIVE_BUILD_TARGET`. Always validates `package.json` (schema and cross-field rules), verifies `"$schema": "./package.schema.json"`, and verifies `package.schema.json` exists and matches the current generated schema (`auditPackageManifest`). When unset (local dev), runs the shared in-process library audit ([What the audit needs](#what-the-audit-needs)), checks every web export, and runs affected Playwright web E2E and Maestro native E2E suites using the single shared `AuditContext`. On `"web"`, runs the shared in-process library audit, web export check, Playwright web E2E, and Maestro E2E only for native platforms not covered by a dedicated `audits.devices` leg. On a device-audit target (e.g. `"android"`, `"ios"`, or a named device entry in `audits.devices`), skips library/web checks and runs only manifest validation plus that target's affected Maestro flows. On `"base"`, validates the manifest and verifies every web export exists. When `JIVE_CI_STEP_TIMINGS_FILE` is set, records `audit:manifest`, `audit:app-expo`, `audit:web-export-check`, `audit:e2e-web`, and `audit:e2e-native` alongside `jive-abstract-library`'s audit sub-steps. |
 | `deploy:plan` | When `JIVE_DEPLOY_ENVIRONMENT` is unset (unified `plan` mode), prints a `UnifiedDeployPlan` scheduling every environment matching the run's branch/event (`Deploy <environment>`, `runsOn`, `requiredSecrets: ["EXPO_TOKEN"]`, sequential ordering). When `JIVE_DEPLOY_ENVIRONMENT` is set (transitional legacy mode), prints `{"deploy":true,"url":…}` for that single environment. |
 | `upload-artifacts` | Nothing; the pipeline's artifact already carries `dist/`, `app.config.cjs`, and `eas.json`. |
-| `deploy` | In order: for each native platform, runs `eas build` if no build of the environment's profile exists for the runtime version; with `"distribution": "internal"`, waits for that build to finish, proves in an Android emulator that a new Android build upgrades the one `install-links.json` names today (below), and writes `install-links.json` into the export; with a domain, writes the domain's `.well-known` files into the export; runs `eas deploy` for the export and fails if EAS reports a URL other than the one `deploy:plan` printed; for production with a domain, registers it on the EAS project and reports its DNS records; runs `eas update` to the environment's channel for each native platform, bundling into `dist/eas-update` so the other environments' web exports survive, and logs [each update it published](#the-updates-a-deploy-published); last, for production, reads the live site and fails unless it serves [this release's certificate and install links](#the-live-site-check). Previews skip the native steps. |
+| `deploy` | In order: for each native platform, runs `eas build` if no build of the environment's profile exists for the runtime version; with `"distribution": "internal"`, waits for that build to finish, proves in an Android emulator that a new Android build upgrades the one `install-links.json` names today (below), and writes `install-links.json` into the export; with a domain, writes the domain's `.well-known` files into the export; runs `eas deploy` for the export and fails if EAS reports a URL other than the one `deploy:plan` printed; for production with a domain, registers it on the EAS project and reports its DNS records; runs `eas update` to the environment's channel for each native platform, bundling into `dist/eas-update` so the other environments' web exports survive, and logs [each update it published](#the-updates-a-deploy-published); for production, installs the newest Android build in an emulator and launches it until [it runs the update just published](#the-installed-update-check); last, for production, reads the live site and checks that it serves [this release's certificate and install links](#the-live-site-check). The deploy fails when either of these two checks does. Previews skip the native steps. |
 | `get-config` | Transitional fallback for unmigrated apps that still define `jive.cicd`; prints the validated `jive` block as JSON and fails if `jive.cicd` is omitted. |
 
 ### Parallel device audits (`audits.devices`)
@@ -465,7 +466,8 @@ It passes only when Android accepts the install, the marker and the app's first-
 upgrade, not a new install, so the app keeps its data and its sign-in), the device runs the new APK's version code, and
 both apps are still running, with no crash in the crash log, 15 seconds after their launch. Otherwise the deploy fails
 with the step that broke and its output, before `install-links.json`, the website or the over-the-air update change, so
-phones are never told about a build that can't replace theirs. The emulator and the APKs last only for the check.
+phones are never told about a build that can't replace theirs. The APKs last only for the check. The emulator runs until
+the deploy ends, so [the installed update check](#the-installed-update-check) uses the same one.
 
 It is skipped only when there is nothing to upgrade: a deploy that names the build already named (an over-the-air update
 only), and a site that serves no `install-links.json` yet (the first native deploy). EAS Hosting answers a file a
@@ -484,6 +486,55 @@ and `avdmanager`, passwordless `sudo` and KVM, which GitHub's `ubuntu-latest` ru
 itself, so it doesn't depend on `HOME`, `XDG_CONFIG_HOME` or any other Android variable the runner sets. Its first live run, on GitHub's ubuntu-26.04
 runner, added 147 s: 4 s downloading the two APKs, 45 s installing the emulator and 40 s booting it (below). The deploy
 logs the time of each download, the emulator's install and boot, and the whole check.
+
+## The installed update check
+
+The upgrade check proves that a new build replaces the installed one, not that an installed build takes an over-the-air
+update. So once a production deploy has published its updates, it installs the build `install-links.json` names, which is the
+environment's newest, in the Android emulator and launches it until it runs the update just published:
+
+1. Installs the APK with `adb install -r`. After an upgrade check the emulator is already running, and already has that build.
+2. Launches the app from its launcher icon, lets it run for 15 seconds, checks that it is still running without a crash, and stops it.
+3. Copies the app's databases off the emulator and reads which updates the app holds, and which of them ran.
+4. Repeats 2 and 3 until the update ran, for at most five launches, the later ones longer (15, 15, 30, 30 and 60 seconds).
+
+**Two launches are usual**, for either kind of app. By default expo-updates downloads an update in one launch and runs it in
+the next. An app that restarts itself into the download (`Updates.reloadAsync()`) runs it in the first launch, but
+expo-updates counts only a launch from a stopped app. The whole check has 15 minutes, the emulator's boot included.
+
+**How it knows what ran**, for any Expo app and without a change to it: expo-updates keeps a SQLite database, `updates.db`, in
+the app's private data, with a row for each update the app holds. `successful_launch_count` goes up when a launch of that
+update draws its first screen, and `failed_launch_count` when it crashes before that, after which expo-updates goes back
+to older code and the app looks healthy. A release APK isn't debuggable, so Android's `run-as` can't read this; adb as root can, which
+the emulator's Google APIs image allows. The app is stopped first, so nothing writes to the copy. Two other sources don't tell (expo-updates
+58.0.20): no line expo-updates logs names the update that is running, and `last_accessed` in the same table is also set when a
+download finishes, while the older code still runs.
+
+By then everything is published, so a failed check means that people's apps don't get the release, not that nothing
+shipped. The deploy still reads the live site, then fails with what both found. The log says what should have run and what did:
+
+```text
+✗ The release is published, but Android build b9715ece-… (runtime 1.0.0), which people install, was not seen running its update 01a177ab-…: in 5 launches the app downloaded it but kept running other code. It holds the code its APK was built with (ran in 5 launches); update 01a177ab-… (no launch of it recorded)
+```
+
+It also fails when the update crashes, when it was published for another runtime version than the build's (no installed app downloads
+it), and when another release's update takes its place meanwhile. When the emulator dies or never answers, the message says that
+instead, and the update may be fine: rerun the deploy.
+
+**What it skips, each with a line in the log:** iOS updates, which need an iOS simulator; store builds, which are app bundles that an
+emulator can't install; and every environment but production. Previews and web-only apps publish no update.
+
+**Time.** Each step was timed on GitHub's ubuntu-26.04 runner in @jive-sh/app's deploys (2026-12-27: emulator installed in 32 s and
+booted in 39 s, a 75 MB APK installed in 12 s, 16 s for a launch of 15 s), and adds up to an expected 2 minutes 10 seconds for a release that
+ships an update only, and 50 seconds after an upgrade check, whose emulator it uses. An update that never runs takes about two minutes more.
+
+What it doesn't prove:
+
+- **That phones have taken the update.** It proves that a phone that opens the app can. Nothing here reports the devices that have not.
+- **That an app updates without being closed.** Each launch starts from a stopped app.
+- **That the app works.** It proves a first screen and 15 seconds without a crash. A screen that shows an error counts as drawn.
+
+It needs what the upgrade check needs of the runner, and the emulator needs to reach the internet.
 
 ## The live site check
 
@@ -558,7 +609,9 @@ EAS:
   (`src/internal/modules/eas/recorded/`), the GraphQL client against a fake HTTP client, the upgrade check against a
   fake device that plays out each way an upgrade fails (a refused install, lost data, a reinstall, a crash, a wrong
   runtime, an emulator that exits before it boots), checks avdmanager and the emulator get the same AVD folder, and
-  checks no build id or unsafe package name reaches the device's shell, the reading of an APK against
+  checks no build id or unsafe package name reaches the device's shell, the installed update check against a fake device whose
+  copied database is a real SQLite file, for each way an update fails to run (never downloaded, not finished, downloaded but not
+  run, another update, a crash before or after the first screen, a dead or silent emulator), the reading of an APK against
   `aapt2` output recorded from @jive-sh/app's runtime 0.8.0 APK, reading the served `install-links.json` against a fake
   HTTP client, the live site check against a fake site that serves each wrong answer (a missing or broken file, another
   certificate, another build's link, an APK that doesn't download, no answer at all) or the files of the deployment before,
@@ -588,9 +641,9 @@ EAS:
   `maestro` binary), and that every generated config variant passes.
 
 What only an app's own pipeline can test, against its real EAS project: that EAS accepts the token and
-serves each deployment at the predicted URL, the first production promotion, the native build itself, the
-installed app picking up the update, and the upgrade check on GitHub's runner: its passwordless `sudo` and KVM, and a
-real upgrade from one runtime's APK to the next. What has been run so far:
+serves each deployment at the predicted URL, the first production promotion, the native build itself, and the two
+emulator checks on GitHub's runner: its passwordless `sudo` and KVM, a real upgrade from one runtime's APK to the next, and
+the installed app taking the update. What has been run so far:
 
 - 0.10.1 on GitHub's ubuntu-26.04 runner (@jive-sh/app 0.62.1's deploy, 2026-12-10): `aapt2` read the new APK, then the
   emulator exited at once with "Unknown AVD name", because `avdmanager` had written the AVD under
@@ -609,7 +662,9 @@ real upgrade from one runtime's APK to the next. What has been run so far:
   check took 147 s: the APK downloads 3 s and 1 s, the emulator's install 45 s and its boot 40 s. The deploy then named
   b253652f in `install-links.json`.
 
-Also untested live: the live site check and the reading of `eas update`'s output (both new in 0.20.0), what expo.dev answers for
+Also untested live: the installed update check (new in 0.21.0), above all copying a real app's `updates.db` off the emulator and
+the counts expo-updates writes there, which were read in its source and React Native 0.88.1's; the live site check and the
+reading of `eas update`'s output (both new in 0.20.0), what expo.dev answers for
 the APK of an expired build (it answers 400 for one that doesn't exist), the custom domain mutations' real responses
 and their refusal on a free plan, whether a Developer-role token may register a domain and read credentials,
 the format EAS stores fingerprints in (normalized to `AA:BB:…` either way), and whether EAS Build turns on

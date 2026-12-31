@@ -33,7 +33,7 @@
     "@types/bun": "^1.5.0",
     "@types/react": "~19.3.0",
     "eas-cli": "^25.3.0",
-    "jive-abstract-app-expo": "^0.20.0",
+    "jive-abstract-app-expo": "^0.21.0",
     "playwright": "^1.66.1",
     "typescript": "~6.0.3"
   },

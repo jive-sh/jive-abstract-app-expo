@@ -1,5 +1,6 @@
 import { Option } from "effect";
 import { EXAMPLE_CONFIG, exampleApp, packageJsonText } from "../src/internal/public/example-app.test";
+import type { UpdateRow } from "../src/internal/modules/over-the-air-check/expo-updates-database.test";
 import type { AppExpoConfig } from "../src/internal/public/manifest";
 import type { HookInput, Reply } from "./run-hook";
 
@@ -68,24 +69,31 @@ export const buildText = (id: string, status: string, artifacts: object) => JSON
 export const FINISHED_ANDROID = buildText("new-android", "FINISHED", { buildUrl: "https://expo.dev/artifacts/eas/new-android.apk" });
 export const FINISHED_IOS = buildText("old-ios", "FINISHED", { buildUrl: "https://expo.dev/artifacts/eas/old-ios.ipa" });
 
+/** The Android update a deploy publishes. An installed app knows it by this id, which expo-updates requires to be a UUID. */
+export const ANDROID_UPDATE = "01a177ab-0c1d-7e2f-8a3b-4c5d6e7f8091";
+/** What expo-updates records in the emulator: the code in the APK, which has run once, and the update, before and after it ran. */
+export const BUILT_IN: UpdateRow = { id: "0d9c1c6e-7b1a-4c55-9d5e-2f1f3c0a9b77", isBuiltIn: true, status: 1, launches: 1, failedLaunches: 0 };
+export const DOWNLOADED: UpdateRow = { id: ANDROID_UPDATE, isBuiltIn: false, status: 1, launches: 0, failedLaunches: 0 };
+export const RAN: UpdateRow = { ...DOWNLOADED, launches: 1 };
+
 /** An update as `eas update --json` prints it, from `getUpdateJsonInfosForUpdates` in eas-cli 25.3.0's `src/update/utils.ts`. */
-const updateText = (platform: string) =>
+const updateText = (platform: string, id: string) =>
   JSON.stringify({
-    id: `update-${platform}`,
+    id,
     createdAt: "2026-12-10T06:28:00.000Z",
     group: `group-${platform}`,
     branch: "production",
     message: `main@${SHA}`,
     runtimeVersion: "1.0.0",
     platform,
-    manifestPermalink: `https://u.expo.dev/update/update-${platform}`,
+    manifestPermalink: `https://u.expo.dev/update/${id}`,
     isRollBackToEmbedded: false,
     gitCommitHash: SHA,
   });
 
 export const COMMANDS: HookInput["commands"] = [
-  { matching: "eas update --platform android", result: printed(`[${updateText("android")}]`) },
-  { matching: "eas update --platform ios", result: printed(`[${updateText("ios")}]`) },
+  { matching: "eas update --platform android", result: printed(`[${updateText("android", ANDROID_UPDATE)}]`) },
+  { matching: "eas update --platform ios", result: printed(`[${updateText("ios", "update-ios")}]`) },
   { matching: "expo config", result: printed(JSON.stringify(EXPO_CONFIG)) },
   { matching: "eas build:list --platform android", result: printed("[]") },
   { matching: "eas build:list --platform ios", result: printed(`[${FINISHED_IOS}]`) },
@@ -177,4 +185,8 @@ export const PRODUCTION_DEPLOY: HookInput = {
   replies: REPLIES,
   commands: COMMANDS,
   keepsRunning: ["emulator -avd"],
+  updateRecords: [
+    [BUILT_IN, DOWNLOADED],
+    [BUILT_IN, RAN],
+  ],
 };

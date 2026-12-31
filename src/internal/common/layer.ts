@@ -2,6 +2,7 @@ import { Layer, pipe } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { BunChildProcessSpawner, BunFileSystem, BunPath } from "@effect/platform-bun";
 import { GitHubActionsPipelineHistoryImpl, GitImpl, OSPlatformImpl, TestSelectionImpl } from "jive-abstract-library";
+import { AndroidSdkImpl } from "../modules/android-sdk/impl";
 import { AndroidUpgradeCheckImpl } from "../modules/android-upgrade-check/impl";
 import { CustomDomainsImpl } from "../modules/custom-domains/impl";
 import { DeployerImpl } from "../modules/deployer/impl";
@@ -11,6 +12,7 @@ import { ExpoImpl } from "../modules/expo/impl";
 import { ExpoApiImpl } from "../modules/expo-api/impl";
 import { LiveSiteCheckImpl } from "../modules/live-site-check/impl";
 import { MaestroImpl } from "../modules/maestro/impl";
+import { OverTheAirCheckImpl } from "../modules/over-the-air-check/impl";
 import { PackageImpl } from "../modules/package/impl";
 import { PreviewClientsImpl } from "../modules/preview-clients/impl";
 import { ProcessImpl } from "../modules/process/impl";
@@ -38,7 +40,9 @@ const libraryLayers = pipe(
 export const layerLive = pipe(
   DeployerImpl.Layer,
   Layer.provideMerge(LiveSiteCheckImpl.Layer),
+  Layer.provideMerge(OverTheAirCheckImpl.Layer),
   Layer.provideMerge(AndroidUpgradeCheckImpl.Layer),
+  Layer.provideMerge(AndroidSdkImpl.Layer),
   Layer.provideMerge(E2eSelectionImpl.Layer),
   Layer.provideMerge(WebE2eImpl.Layer),
   Layer.provideMerge(MaestroImpl.Layer),

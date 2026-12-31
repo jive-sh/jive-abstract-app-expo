@@ -1,19 +1,21 @@
 import { afterAll, describe, expect, test as buntest } from "bun:test";
-import { Effect, Exit, Fiber, FileSystem, Layer, Option, pipe } from "effect";
+import { Effect, Exit, Fiber, FileSystem, Layer, Option, Scope, pipe } from "effect";
 import { HttpClient, HttpClientResponse } from "effect/http";
 import { TestClock } from "effect/testing";
 import { effunct, type EffectGen } from "effective-modules";
 import { effectTests, replaceVariable } from "../../common/test-support.test";
+import { AndroidSdkImpl, BUILD_TOOLS_VERSION, SYSTEM_IMAGE } from "../android-sdk/impl";
 import { appExpoModules } from "../index";
 import { ProcessImpl } from "../process/impl";
 import type { ProcessInput, ProcessResult } from "../process/interface";
-import { AndroidUpgradeCheckImpl, BUILD_TOOLS_VERSION, MARKER_VALUE, SYSTEM_IMAGE } from "./impl";
+import { AndroidUpgradeCheckImpl, MARKER_VALUE } from "./impl";
 import type { AndroidUpgrade } from "./interface";
 
 /**
- * AndroidUpgradeCheckImpl against a fake device: a fake Process answers each SDK tool the way an emulator would, keeping
- * what is installed and what the app's data holds, so each way an upgrade can go wrong is played out without an
- * emulator, an SDK or a download. A test clock stands in for the boot wait and the launch settling time.
+ * AndroidUpgradeCheckImpl and the AndroidSdkImpl under it against a fake device: a fake Process answers each SDK tool the
+ * way an emulator would, keeping what is installed and what the app's data holds, so each way an upgrade can go wrong is
+ * played out without an emulator, an SDK or a download. A test clock stands in for the boot wait and the launch settling
+ * time.
  */
 
 const test = effectTests(buntest);
@@ -155,10 +157,14 @@ function proveOn(device: Device, request: AndroidUpgrade = upgrade) {
   });
   const program = Effect.gen(function* () {
     const fiber = yield* Effect.forkChild(
-      Effect.exit(
+      pipe(
         effunct(function* () {
-          yield* (yield* appExpoModules.AndroidUpgradeCheck).prove(request);
+          const sdk = yield* appExpoModules.AndroidSdk;
+          const emulator = pipe(effunct(() => sdk.startEmulator())(), Scope.provide(yield* Effect.scope));
+          yield* (yield* appExpoModules.AndroidUpgradeCheck).prove({ ...request, emulator });
         })(),
+        Effect.scoped,
+        Effect.exit,
       ),
     );
     while (Option.isNone(Option.fromUndefinedOr(fiber.pollUnsafe()))) {
@@ -170,7 +176,13 @@ function proveOn(device: Device, request: AndroidUpgrade = upgrade) {
   return pipe(
     program,
     Effect.map((exit) => ({ exit, commands, downloads, environments, directories })),
-    Effect.provide(pipe(AndroidUpgradeCheckImpl.Layer, Layer.provide(Layer.mergeAll(processes, Layer.succeed(HttpClient.HttpClient, client), fileSystem)))),
+    Effect.provide(
+      pipe(
+        AndroidUpgradeCheckImpl.Layer,
+        Layer.provideMerge(AndroidSdkImpl.Layer),
+        Layer.provide(Layer.mergeAll(processes, Layer.succeed(HttpClient.HttpClient, client), fileSystem)),
+      ),
+    ),
     Effect.provide(TestClock.layer()),
   );
 }
@@ -199,16 +211,17 @@ describe("prove", () => {
       "shell dumpsys package sh.jive.app",
       "shell cat /data/data/sh.jive.app/jive-upgrade-check",
     ]);
-    expect(commands.some((command) => command.startsWith("background emulator/emulator -avd jive-upgrade-check -no-window"))).toBe(true);
+    expect(commands.some((command) => command.startsWith("background emulator/emulator -avd jive-deploy-check -no-window"))).toBe(true);
   });
 
   test("reads the new APK with aapt2, which reads the binary manifest, before installing the emulator", function* () {
     const { commands } = yield* proveOn(GOOD_UPGRADE);
-    expect(commands.slice(0, 5)).toEqual([
+    expect(commands.slice(0, 6)).toEqual([
       'sh -c yes | "/sdk/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null',
       `cmdline-tools/latest/bin/sdkmanager --install build-tools;${BUILD_TOOLS_VERSION}`,
       `build-tools/${BUILD_TOOLS_VERSION}/aapt2 dump badging /work/upgrade.apk`,
       `build-tools/${BUILD_TOOLS_VERSION}/aapt2 dump resources /work/upgrade.apk`,
+      'sh -c yes | "/sdk/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null',
       `cmdline-tools/latest/bin/sdkmanager --install emulator platform-tools ${SYSTEM_IMAGE}`,
     ]);
   });
@@ -220,7 +233,7 @@ describe("prove", () => {
     const other = yield* proveOn({ ...GOOD_UPGRADE, apkPackage: "sh.jive.other" });
     expect(failureOf(other.exit)).toBe("the new APK is sh.jive.other, not sh.jive.app");
     const unversioned = yield* proveOn({ ...GOOD_UPGRADE, apkVersionCode: "" });
-    expect(failureOf(unversioned.exit)).toBe("aapt2 dump badging printed a package line without a version code for the new APK");
+    expect(failureOf(unversioned.exit)).toBe("aapt2 dump badging printed a package line without a version code for the APK");
   });
 
   test("checks the version code the device runs after the upgrade against the one the new APK declares", function* () {
@@ -257,7 +270,7 @@ describe("prove", () => {
     {
       name: "an adb that can't ask whether the app runs",
       device: { ...GOOD_UPGRADE, goesOfflineAfterUpgrade: true },
-      failure: "The upgrade check could not see whether build new-build is running: adb: device offline",
+      failure: "The emulator check could not see whether build new-build is running: adb: device offline",
     },
     { name: "an adb that can't become root", device: { ...GOOD_UPGRADE, adbUser: "2000" }, failure: "not root" },
   ];

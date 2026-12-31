@@ -1,4 +1,4 @@
-import { Effect, FileSystem, Option, pipe } from "effect";
+import { Array as Arr, Effect, FileSystem, Option, Scope, pipe } from "effect";
 import { effunct, implementing, type EffectGen } from "effective-modules";
 import type { PipelineContext } from "jive-abstract-library";
 import { dirname, join } from "node:path";
@@ -12,14 +12,16 @@ import {
   buildPageUrl,
   renderInstallLinks,
   type InstallLink,
+  type InstallLinks,
   type PublishedInstallLinks,
   type PublishedLink,
 } from "../../native/install-links";
 import { ABSTRACT_KEY, PREVIEW_ENVIRONMENT, type AppExpoConfig, type NativePlatform } from "../../public/manifest";
-import type { NativeBuild } from "../eas/interface";
+import type { SharedEmulator } from "../android-sdk/interface";
+import type { NativeBuild, PublishedUpdate } from "../eas/interface";
 import type { AppConfig } from "../expo/interface";
 import { appExpoModules } from "../index";
-import type { AndroidSigning } from "../live-site-check/interface";
+import type { AndroidSigning, LiveSite } from "../live-site-check/interface";
 import { AppleTeam } from "../signing-credentials/interface";
 import type { IDeployer } from "./interface";
 
@@ -31,13 +33,20 @@ export class DeployerImpl
     appExpoModules.CustomDomains,
     appExpoModules.SigningCredentials,
     appExpoModules.SiteInstallLinks,
+    appExpoModules.AndroidSdk,
     appExpoModules.AndroidUpgradeCheck,
+    appExpoModules.OverTheAirCheck,
     appExpoModules.LiveSiteCheck,
     FileSystem.FileSystem,
   )
   implements IDeployer
 {
-  *deploy({ environment, context }: { readonly environment: string; readonly context: PipelineContext }): EffectGen<void, string> {
+  *deploy(input: { readonly environment: string; readonly context: PipelineContext }): EffectGen<void, string> {
+    yield* pipe(effunct(() => this.deployInScope(input))(), Effect.scoped);
+  }
+
+  private *deployInScope(input: { readonly environment: string; readonly context: PipelineContext }): EffectGen<void, string, Scope.Scope> {
+    const { environment, context } = input;
     const { Package, Expo, Eas } = this.dependencies;
     const config = (yield* Package.load()).jive[ABSTRACT_KEY];
     const maybePlan = planWebDeployment({ config, environment, context });
@@ -55,6 +64,9 @@ export class DeployerImpl
     // even when a custom domain is set, and that URL answers whatever the domain's DNS says.
     const servedAt = Option.isSome(config.domain) && plan.promotion._tag === "Production" ? productionExpoAppUrl(config.web.subdomain) : plan.url;
     const installLinks = new Map<NativePlatform, InstallLink>();
+    // Booting takes over a minute, so the first check that needs the emulator boots it, and it runs until the deploy ends.
+    const deployScope = yield* Effect.scope;
+    const emulator = yield* Effect.cached(pipe(effunct(() => this.dependencies.AndroidSdk.startEmulator())(), Scope.provide(deployScope)));
 
     // Builds start first: a project's first one generates its Android keystore, whose fingerprint the web
     // export's assetlinks.json must carry from the first release on.
@@ -91,6 +103,7 @@ export class DeployerImpl
             installed: Option.flatMap(maybePublished, ({ android }) => android),
             build: { buildId: build.id, artifactUrl: build.artifactUrl.value, runtimeVersion: runtimeVersion.value },
             packageName: maybeAppConfig.value.androidPackage,
+            emulator,
           });
         }
         installLinks.set(platform, {
@@ -141,9 +154,11 @@ export class DeployerImpl
     }
     if (!updatesNativeApps) return;
     const channel = nativeChannel(environment);
+    const updates: Array<PublishedUpdate> = [];
     for (const platform of platforms) {
-      const updates = yield* Eas.publishUpdate({ platform, channel, easEnvironment: settings.easEnvironment, message, variables: settings.variables });
-      for (const update of updates) {
+      const published = yield* Eas.publishUpdate({ platform, channel, easEnvironment: settings.easEnvironment, message, variables: settings.variables });
+      updates.push(...published);
+      for (const update of published) {
         const messageText = Option.match(update.message, { onNone: () => "no message", onSome: (text) => `message "${text}"` });
         yield* Effect.log(
           `${update.platform}: published an update to channel ${channel}: update ${update.id}, group ${update.group}, runtime version ${update.runtimeVersion}, ${messageText}`,
@@ -151,9 +166,27 @@ export class DeployerImpl
       }
     }
 
-    if (plan.promotion._tag !== "Production" || (Option.isNone(maybeAndroidSigning) && installLinks.size === 0)) return;
-    if (siteUrl !== plan.url) yield* Effect.logWarning(`EAS does not serve ${plan.url} yet, so this release is checked at ${siteUrl} instead`);
-    yield* this.dependencies.LiveSiteCheck.prove({ siteUrl, maybeAndroidSigning, installLinks });
+    if (plan.promotion._tag !== "Production") {
+      yield* Effect.log(`${environment}: not checked that installed apps take these updates, which a deploy checks for production only`);
+      return;
+    }
+    // Everything is published by now, so each check runs whatever the other finds, and the release fails with all they found.
+    const maybePackageName = Option.flatMap(maybeAppConfig, ({ androidPackage }) => androidPackage);
+    const released = { native: config.native, updates, installLinks, maybePackageName, emulator };
+    const updatesProven = yield* Effect.result(effunct(() => this.proveUpdatesReachInstalledApps(released))());
+    const siteProven = yield* Effect.result(effunct(() => this.proveLiveSite({ siteUrl, announcedUrl: plan.url, maybeAndroidSigning, installLinks }))());
+    const problems = Arr.getFailures([updatesProven, siteProven]);
+    if (problems.length > 0) return yield* Effect.fail(problems.join("\n"));
+  }
+
+  /** Checks what the live site serves, for an app whose phones read anything from it. */
+  private *proveLiveSite(input: LiveSite & { readonly announcedUrl: string }): EffectGen<void, string> {
+    const { announcedUrl, ...site } = input;
+    if (Option.isNone(site.maybeAndroidSigning) && site.installLinks.size === 0) return;
+    if (site.siteUrl !== announcedUrl) {
+      yield* Effect.logWarning(`EAS does not serve ${announcedUrl} yet, so this release is checked at ${site.siteUrl} instead`);
+    }
+    yield* this.dependencies.LiveSiteCheck.prove(site);
   }
 
   /**
@@ -226,6 +259,7 @@ export class DeployerImpl
     readonly installed: Option.Option<PublishedLink>;
     readonly build: { readonly buildId: string; readonly artifactUrl: string; readonly runtimeVersion: string };
     readonly packageName: Option.Option<string>;
+    readonly emulator: SharedEmulator;
   }): EffectGen<void, string> {
     const { build } = input;
     if (Option.isNone(input.installed)) {
@@ -256,6 +290,42 @@ export class DeployerImpl
       packageName: input.packageName.value,
       installed: { buildId: installed.buildId, artifactUrl: installedApk },
       upgrade: build,
+      emulator: input.emulator,
+    });
+  }
+
+  /**
+   * After production's updates are published, proves in an emulator that the Android build people install takes its update.
+   * Every update nothing can prove here is named in the log, with the reason.
+   */
+  private *proveUpdatesReachInstalledApps(input: {
+    readonly native: AppExpoConfig["native"];
+    readonly updates: ReadonlyArray<PublishedUpdate>;
+    readonly installLinks: InstallLinks;
+    readonly maybePackageName: Option.Option<string>;
+    readonly emulator: SharedEmulator;
+  }): EffectGen<void, string> {
+    const { native, updates, installLinks, maybePackageName, emulator } = input;
+    if (native.platforms.includes("ios")) {
+      yield* Effect.log("ios: not checked that an installed app takes this update: that needs an iOS simulator, and a deploy runs only an Android emulator");
+    }
+    if (!native.platforms.includes("android")) return;
+    if (native.distribution === "store") {
+      yield* Effect.log("android: not checked that an installed app takes this update: a store build is an app bundle, which an emulator can't install");
+      return;
+    }
+    const maybeLink = Option.fromUndefinedOr(installLinks.get("android"));
+    const maybeUpdate = Arr.findFirst(updates, ({ platform }) => platform === "android");
+    if (Option.isNone(maybeLink)) return yield* Effect.fail("no Android build was found or started; this is a bug");
+    if (Option.isNone(maybeUpdate)) return yield* Effect.fail("The release is published, but EAS reported no Android update in it, so installed apps get none");
+    if (Option.isNone(maybePackageName)) return yield* Effect.fail("expo.android.package is not set; build should have stopped on this");
+    const { buildId, artifactUrl, runtimeVersion } = maybeLink.value;
+    const { id, runtimeVersion: updateRuntimeVersion } = maybeUpdate.value;
+    yield* this.dependencies.OverTheAirCheck.prove({
+      packageName: maybePackageName.value,
+      build: { buildId, artifactUrl, runtimeVersion },
+      update: { id, runtimeVersion: updateRuntimeVersion },
+      emulator,
     });
   }
 

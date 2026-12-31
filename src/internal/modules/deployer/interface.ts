@@ -8,7 +8,8 @@ export interface IDeployer {
    * emulator that it upgrades the build named there today; with a custom domain it then writes the domain's association files into
    * the web export; it uploads that export to EAS Hosting at the URL `deploy:plan` announced; for production
    * it makes sure the custom domain is registered and reports its DNS records; for a branch environment it then
-   * publishes each platform's update and logs it; and for production it last checks that the live site serves the
+   * publishes each platform's update and logs it; and for production it then checks, whatever the first of these finds, that the
+   * Android build people install runs its update in an emulator, and that the live site serves the
    * certificate and install links of this release. Fails if EAS serves the web app anywhere but the announced URL.
    */
   deploy(input: { readonly environment: string; readonly context: PipelineContext }): EffectGen<void, string>;

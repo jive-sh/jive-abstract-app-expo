@@ -4,12 +4,16 @@ import { BuildPlan, PACKAGE_SCHEMA_FILE, UnifiedDeployPlan, previewBranchTag, re
 import { PackageJsonSchema } from "../src/internal/public/manifest";
 import { EXAMPLE_CONFIG, examplePlanApp, packageJsonText } from "../src/internal/public/example-app.test";
 import {
+  ANDROID_UPDATE,
+  BUILT_IN,
+  DOWNLOADED,
   EXPO_CONFIG,
   FINGERPRINT,
   FINISHED_ANDROID,
   FOUND_DOMAIN,
   NATIVE_APP,
   PRODUCTION_DEPLOY,
+  RAN,
   REFRESHED_DOMAIN,
   SHA,
   TOOLS,
@@ -21,7 +25,7 @@ import {
   manifestOf,
   printed,
 } from "./hook-scenarios";
-import { withHookRun, type HookInput, type Reply } from "./run-hook";
+import { withHookRun, type HookInput, type HookRun, type Reply } from "./run-hook";
 
 /**
  * What each hook does, as the pipeline sees it: every request and command in order, with its credentials and body, the
@@ -65,13 +69,14 @@ const READ_APK = [
   ran(["aapt2", "dump", "resources", "<temporary>/upgrade.apk"]),
 ];
 const PREPARE_EMULATOR = [
+  ran(["sdkmanager", "--licenses"]),
   ran(["sdkmanager", "--install", "emulator", "platform-tools", "system-images;android-35;google_apis;x86_64"]),
   ran([
     "sudo",
     "-n",
     "sh",
     "-c",
-    `echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' > /etc/udev/rules.d/99-jive-upgrade-check-kvm.rules && udevadm control --reload-rules && udevadm trigger --name-match=kvm`,
+    `echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' > /etc/udev/rules.d/99-jive-deploy-check-kvm.rules && udevadm control --reload-rules && udevadm trigger --name-match=kvm`,
   ]),
   ran(
     [
@@ -80,7 +85,7 @@ const PREPARE_EMULATOR = [
       "avd",
       "--force",
       "--name",
-      "jive-upgrade-check",
+      "jive-deploy-check",
       "--package",
       "system-images;android-35;google_apis;x86_64",
       "--device",
@@ -91,7 +96,7 @@ const PREPARE_EMULATOR = [
 ];
 /** Started in the background, so it reports itself to the test before or after the first adb command. */
 const EMULATOR = ran(
-  ["emulator", "-avd", "jive-upgrade-check", "-no-window", "-no-audio", "-no-boot-anim", "-no-snapshot", "-wipe-data", "-gpu", "swiftshader_indirect"],
+  ["emulator", "-avd", "jive-deploy-check", "-no-window", "-no-audio", "-no-boot-anim", "-no-snapshot", "-wipe-data", "-gpu", "swiftshader_indirect"],
   WITH_AVD,
 );
 const BOOT = [adb("wait-for-device"), adb("shell", "getprop", "sys.boot_completed"), adb("root"), adb("wait-for-device"), adb("shell", "id", "-u")];
@@ -110,6 +115,14 @@ const UPGRADE = [
   ...LAUNCH,
   adb("shell", "dumpsys", "package", "com.example.app"),
   adb("shell", "cat /data/data/com.example.app/jive-upgrade-check"),
+];
+/** The check that an installed app takes the update: the newest build, launched and then asked what it ran. */
+const DOWNLOAD_NEWEST = "GET https://expo.dev/artifacts/eas/new-android.apk (no authorization)";
+const INSTALL_NEWEST = adb("install", "-r", "<temporary>/newest.apk");
+const launchAndRead = (index: number) => [
+  ...LAUNCH,
+  adb("shell", "am", "force-stop", "com.example.app"),
+  adb("pull", "/data/data/com.example.app/databases", `<temporary>/databases-${index}`),
 ];
 
 /** Not named graphql: the formatter rewrites the documents in a call of that name, and these are compared as text. */
@@ -260,12 +273,19 @@ const LIVE_SITE = readLiveSite("https://my-app.expo.app/");
 const NO_CERTIFICATE =
   "✗ The release is published, but EAS reports no signing certificate for com.example.app, so https://my-app.expo.app/.well-known/assetlinks.json can't list the one its APK is signed with, and the domain's links will not open the app\n";
 
-/** A deploy that names the Android build phones already have: an update only. */
-const SAME_BUILD: HookInput = withReply(
-  withCommand(PRODUCTION_DEPLOY, "build:list --platform android", printed(`[${FINISHED_ANDROID}]`)),
-  "install-links.json",
-  answered('{ "android": { "buildId": "new-android" } }'),
-);
+/**
+ * A deploy that names the Android build phones already have: an update only. The app has it running by the end of its first
+ * launch, since each launch takes these tests 15 seconds.
+ */
+const SAME_BUILD: HookInput = {
+  ...withReply(
+    withCommand(PRODUCTION_DEPLOY, "build:list --platform android", printed(`[${FINISHED_ANDROID}]`)),
+    "install-links.json",
+    answered('{ "android": { "buildId": "new-android" } }'),
+  ),
+  updateRecords: [[BUILT_IN, RAN]],
+};
+const UPDATE_CHECK = [DOWNLOAD_NEWEST, ...PREPARE_EMULATOR, ...BOOT, INSTALL_NEWEST, ...launchAndRead(0)];
 const SAME_BUILD_CALLS = [
   READ_CONFIG,
   READ_LINKS,
@@ -277,8 +297,11 @@ const SAME_BUILD_CALLS = [
   FIND_DOMAIN,
   REGISTER_DOMAIN,
   ...UPDATES,
+  ...UPDATE_CHECK,
   ...LIVE_SITE,
 ];
+/** Every call but the emulator's own, whose place among the others isn't fixed. */
+const callsInOrder = ({ calls }: HookRun) => calls.filter((call) => call !== EMULATOR);
 
 const PREVIEW_DEPLOY: HookInput = {
   ...PRODUCTION_DEPLOY,
@@ -290,11 +313,11 @@ const DEPLOY_WEB_ONLY = uploading(deployed("Production", "production", "producti
 
 describe("deploy", () => {
   test.concurrent(
-    "proves a new Android build, uploads the web app with its files, registers the domain, updates, then checks the live site",
+    "proves a new Android build, uploads the web app with its files, registers the domain, updates, then checks the update and the live site",
     () =>
       withHookRun(PRODUCTION_DEPLOY, (run) => {
         expect(run.calls.filter((call) => call === EMULATOR)).toEqual([EMULATOR]);
-        expect(run.calls.filter((call) => call !== EMULATOR)).toEqual([
+        expect(callsInOrder(run)).toEqual([
           READ_CONFIG,
           READ_LINKS,
           findBuild("android"),
@@ -312,6 +335,10 @@ describe("deploy", () => {
           FIND_DOMAIN,
           REGISTER_DOMAIN,
           ...UPDATES,
+          DOWNLOAD_NEWEST,
+          INSTALL_NEWEST,
+          ...launchAndRead(0),
+          ...launchAndRead(1),
           ...LIVE_SITE,
         ]);
         expect(run.stdout).toBe("");
@@ -340,8 +367,15 @@ describe("deploy", () => {
             "    [missing] TXT   _cf.app.example.com -> proof  (ownership verification)",
             "  EAS reports: waiting for DNS",
             "  https://app.example.com/ serves production once every record is found and the status is ACTIVE; the next deploy checks again.",
-            `android: published an update to channel production: update update-android, group group-android, runtime version 1.0.0, message "${MESSAGE}"`,
+            `android: published an update to channel production: update ${ANDROID_UPDATE}, group group-android, runtime version 1.0.0, message "${MESSAGE}"`,
             `ios: published an update to channel production: update update-ios, group group-ios, runtime version 1.0.0, message "${MESSAGE}"`,
+            "ios: not checked that an installed app takes this update: that needs an iOS simulator, and a deploy runs only an Android emulator",
+            `android: checking that build new-android, which people install, takes update ${ANDROID_UPDATE}`,
+            "android: downloaded build new-android's APK (0 MB) in <n> s",
+            "android: build new-android launched and is running",
+            `android: launch 1 of at most 5 did not run the update yet; the app holds the code its APK was built with (ran in 1 launch); update ${ANDROID_UPDATE} (no launch of it recorded)`,
+            "android: build new-android launched and is running",
+            `android: build new-android runs update ${ANDROID_UPDATE}; the check took <n> s`,
             "EAS does not serve https://app.example.com/ yet, so this release is checked at https://my-app.expo.app/ instead",
             "Reading https://my-app.expo.app/ to check that it serves this release",
             "https://my-app.expo.app/ serves this release: .well-known/assetlinks.json lists the certificate of com.example.app; install-links.json links to android build new-android, which downloads; install-links.json links to ios build old-ios, which downloads",
@@ -353,10 +387,37 @@ describe("deploy", () => {
   );
 
   test.concurrent(
-    "ships an update only, with no emulator, when phones already have the build",
+    "ships an update only, and checks that the build phones already have takes it",
     () =>
       withHookRun(SAME_BUILD, (run) => {
-        expect(run.calls).toEqual(SAME_BUILD_CALLS);
+        expect(run.calls.filter((call) => call === EMULATOR)).toEqual([EMULATOR]);
+        expect(callsInOrder(run)).toEqual(SAME_BUILD_CALLS);
+        expect(run.exitCode).toBe(0);
+      }),
+    TIMEOUT_MS,
+  );
+
+  test.concurrent(
+    "fails when the update crashes in the build phones have, saying it is published, once the live site is checked too",
+    () =>
+      withHookRun({ ...SAME_BUILD, updateRecords: [[BUILT_IN, { ...DOWNLOADED, failedLaunches: 1 }]] }, (run) => {
+        expect(callsInOrder(run)).toEqual(SAME_BUILD_CALLS);
+        expect(run.stderr).toContain("https://my-app.expo.app/ serves this release: ");
+        expect(run.stderr).toEndWith(
+          `✗ The release is published, but Android build new-android (runtime 1.0.0), which people install, was not seen running its update ${ANDROID_UPDATE}: it crashed before its first screen, and expo-updates never launches such an update again. The app holds the code its APK was built with (ran in 1 launch); update ${ANDROID_UPDATE} (crashed in 1 launch)\n`,
+        );
+        expect(run.exitCode).toBe(1);
+      }),
+    TIMEOUT_MS,
+  );
+
+  test.concurrent(
+    "says that an environment other than production publishes its updates unchecked, and starts no emulator",
+    () =>
+      withHookRun({ ...SAME_BUILD, environment: deployJob("Staging") }, (run) => {
+        expect(run.calls.slice(-2)).toEqual([updated("android", "staging", "preview", "Staging"), updated("ios", "staging", "preview", "Staging")]);
+        expect(run.calls).not.toContain(EMULATOR);
+        expect(run.stderr).toEndWith("Staging: not checked that installed apps take these updates, which a deploy checks for production only\n");
         expect(run.exitCode).toBe(0);
       }),
     TIMEOUT_MS,
@@ -366,7 +427,7 @@ describe("deploy", () => {
     "checks a registered domain again instead of registering it twice",
     () =>
       withHookRun(withReply(SAME_BUILD, "JiveAppExpoFindCustomDomain", FOUND_DOMAIN("app.example.com")), (run) => {
-        expect(run.calls).toEqual(SAME_BUILD_CALLS.map((call) => (call === REGISTER_DOMAIN ? REFRESH_DOMAIN : call)));
+        expect(callsInOrder(run)).toEqual(SAME_BUILD_CALLS.map((call) => (call === REGISTER_DOMAIN ? REFRESH_DOMAIN : call)));
         expect(run.stderr).toContain("Custom domain app.example.com: already registered; EAS checked its DNS and certificate again.\n");
         expect(run.exitCode).toBe(0);
       }),
@@ -398,7 +459,7 @@ describe("deploy", () => {
     "removes another registered domain before registering the app's",
     () =>
       withHookRun(withReply(SAME_BUILD, "JiveAppExpoFindCustomDomain", FOUND_DOMAIN("old.example.com")), (run) => {
-        expect(run.calls).toEqual(SAME_BUILD_CALLS.flatMap((call) => (call === REGISTER_DOMAIN ? [DELETE_DOMAIN, REGISTER_DOMAIN] : [call])));
+        expect(callsInOrder(run)).toEqual(SAME_BUILD_CALLS.flatMap((call) => (call === REGISTER_DOMAIN ? [DELETE_DOMAIN, REGISTER_DOMAIN] : [call])));
         expect(run.stderr).toContain("registered by this deploy, replacing old.example.com (EAS allows one custom domain per project)");
         expect(run.exitCode).toBe(0);
       }),
@@ -412,6 +473,9 @@ describe("deploy", () => {
         { ...SAME_BUILD, files: filesOf({ ...NATIVE_APP, domain: Option.none(), native: { platforms: ["android"], distribution: "store" } }) },
         (run) => {
           expect(run.calls).toEqual([READ_CONFIG, findBuild("android"), DEPLOY_WEB_ONLY, updated("android", "production", "production", "Production")]);
+          expect(run.stderr).toEndWith(
+            "android: not checked that an installed app takes this update: a store build is an app bundle, which an emulator can't install\n",
+          );
           expect(run.exitCode).toBe(0);
         },
       ),
@@ -437,7 +501,7 @@ describe("deploy", () => {
           ]);
           expect(run.stderr).toContain("ios: EAS holds no credentials for com.example.app yet, so this export has no .well-known/apple-app-site-association");
           expect(run.stderr).toContain("android: EAS holds no keystore for com.example.app yet, so this export has no .well-known/assetlinks.json");
-          expect(run.calls.slice(-UPDATES.length)).toEqual(UPDATES);
+          expect(callsInOrder(run).slice(-(UPDATES.length + UPDATE_CHECK.length))).toEqual([...UPDATES, ...UPDATE_CHECK]);
           expect(run.stderr).toEndWith(NO_CERTIFICATE);
           expect(run.exitCode).toBe(1);
         },
@@ -506,7 +570,7 @@ describe("deploy", () => {
     "a site that serves no install-links.json has nothing to prove",
     () =>
       withHookRun(withReply(SAME_BUILD, "install-links.json", { status: 200, contentType: "text/html; charset=utf-8", body: "<!doctype html>" }), (run) => {
-        expect(run.calls).toEqual(SAME_BUILD_CALLS);
+        expect(callsInOrder(run)).toEqual(SAME_BUILD_CALLS);
         expect(run.stderr).toContain(
           "https://my-app.expo.app/install-links.json answered text/html; charset=utf-8, not JSON, so this deployment serves no install-links.json yet\n",
         );
@@ -732,8 +796,8 @@ const failures: ReadonlyArray<{ readonly name: string; readonly input: HookInput
     (input) => ({
       name: `ANDROID_HOME is ${Record.has(input.environment, "ANDROID_HOME") ? "empty" : "not set"}`,
       input,
-      calls: [READ_CONFIG, READ_LINKS, findBuild("android"), START_BUILD, VIEW_BUILD],
-      problem: "ANDROID_HOME is not set, so there is no Android SDK to run the upgrade check's emulator with; GitHub's ubuntu runners set it",
+      calls: [READ_CONFIG, READ_LINKS, findBuild("android"), START_BUILD, VIEW_BUILD, ...DOWNLOADS],
+      problem: "ANDROID_HOME is not set, so there is no Android SDK to run the deploy's emulator checks with; GitHub's ubuntu runners set it",
     }),
   ),
   {
@@ -751,8 +815,8 @@ const failures: ReadonlyArray<{ readonly name: string; readonly input: HookInput
   {
     name: "the runner has no passwordless sudo",
     input: withCommand(PRODUCTION_DEPLOY, "sudo", failing("sudo: a password is required\n")),
-    calls: [READ_CONFIG, READ_LINKS, findBuild("android"), START_BUILD, VIEW_BUILD, ...DOWNLOADS, ...READ_APK, ...PREPARE_EMULATOR.slice(0, 2)],
-    problem: `The emulator needs KVM, opened with passwordless sudo as on GitHub's Linux runners; this runner refused: sudo -n sh -c echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' > /etc/udev/rules.d/99-jive-upgrade-check-kvm.rules && udevadm control --reload-rules && udevadm trigger --name-match=kvm exited with code 1`,
+    calls: [READ_CONFIG, READ_LINKS, findBuild("android"), START_BUILD, VIEW_BUILD, ...DOWNLOADS, ...READ_APK, ...PREPARE_EMULATOR.slice(0, 3)],
+    problem: `The emulator needs KVM, opened with passwordless sudo as on GitHub's Linux runners; this runner refused: sudo -n sh -c echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' > /etc/udev/rules.d/99-jive-deploy-check-kvm.rules && udevadm control --reload-rules && udevadm trigger --name-match=kvm exited with code 1`,
   },
   {
     name: "Expo refuses to read the signing credentials",

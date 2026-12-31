@@ -1,4 +1,5 @@
 import { interfaces } from "effective-modules";
+import type { IAndroidSdk } from "./android-sdk/interface";
 import type { IAndroidUpgradeCheck } from "./android-upgrade-check/interface";
 import type { ICustomDomains } from "./custom-domains/interface";
 import type { IDeployer } from "./deployer/interface";
@@ -8,6 +9,7 @@ import type { IExpo } from "./expo/interface";
 import type { IExpoApi } from "./expo-api/interface";
 import type { ILiveSiteCheck } from "./live-site-check/interface";
 import type { IMaestro } from "./maestro/interface";
+import type { IOverTheAirCheck } from "./over-the-air-check/interface";
 import type { IPackage } from "./package/interface";
 import type { IPreviewClients } from "./preview-clients/interface";
 import type { IProcess } from "./process/interface";
@@ -27,7 +29,9 @@ export enum AppExpoModules {
   SigningCredentials = "SigningCredentials",
   SiteFiles = "SiteFiles",
   SiteInstallLinks = "SiteInstallLinks",
+  AndroidSdk = "AndroidSdk",
   AndroidUpgradeCheck = "AndroidUpgradeCheck",
+  OverTheAirCheck = "OverTheAirCheck",
   LiveSiteCheck = "LiveSiteCheck",
   E2eSelection = "E2eSelection",
   WebE2e = "WebE2e",
@@ -48,7 +52,9 @@ export const appExpoModules = interfaces<
     SigningCredentials: ISigningCredentials;
     SiteFiles: ISiteFiles;
     SiteInstallLinks: ISiteInstallLinks;
+    AndroidSdk: IAndroidSdk;
     AndroidUpgradeCheck: IAndroidUpgradeCheck;
+    OverTheAirCheck: IOverTheAirCheck;
     LiveSiteCheck: ILiveSiteCheck;
     E2eSelection: IE2eSelection;
     WebE2e: IWebE2e;

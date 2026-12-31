@@ -1,5 +1,13 @@
-import { Option, Result } from "effect";
+import { Brand, Option, Result } from "effect";
 import { firstGroup } from "./first-group";
+
+/** An Android application id that holds nothing a shell interprets, so adb can name it to the device's shell. */
+export type AndroidPackageName = Brand.Branded<string, "AndroidPackageName">;
+const asPackageName = Brand.nominal<AndroidPackageName>();
+
+export function androidPackageName(name: string): Result.Result<AndroidPackageName, string> {
+  return isAndroidPackageName(name) ? Result.succeed(asPackageName(name)) : Result.fail(`"${name}" is not an Android package name`);
+}
 
 /**
  * Whether `name` is an Android application id as Android Studio documents it: at least two dot-separated segments, each

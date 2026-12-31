@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { Option, Record, Schema } from "effect";
-import { BuildPlan, UnifiedDeployPlan } from "jive-abstract-library";
+import { BuildPlan, PACKAGE_SCHEMA_FILE, UnifiedDeployPlan, renderPackageSchema } from "jive-abstract-library";
+import { PackageJsonSchema } from "../src/internal/public/manifest";
 import { EXAMPLE_CONFIG, examplePlanApp, packageJsonText } from "../src/internal/public/example-app.test";
 import {
   EXPO_CONFIG,
@@ -915,14 +916,19 @@ module.exports = ({ config }) => {
 
 describe("build", () => {
   test.concurrent(
-    "writes both generated files, then exports each environment with its variables, contacting nobody",
+    "writes both generated files and package.schema.json, then exports each environment with its variables, contacting nobody",
     () =>
       withHookRun(BUILD, (run) => {
         expect(run.calls).toEqual(BUILD_CALLS);
-        expect(Record.remove(run.files, "package.json")).toEqual({ "app.config.cjs": APP_CONFIG, "eas.json": EAS_JSON });
+        expect(Record.remove(run.files, "package.json")).toEqual({
+          "app.config.cjs": APP_CONFIG,
+          "eas.json": EAS_JSON,
+          [PACKAGE_SCHEMA_FILE]: renderPackageSchema(PackageJsonSchema),
+        });
         expect(run.stdout).toBe("");
         expect(run.stderr).toBe(
           lines(
+            `Updated ${PACKAGE_SCHEMA_FILE}`,
             "Wrote app.config.cjs, which makes app.example.com the universal link and App Link domain of: android, ios",
             "Wrote eas.json with a build profile per environment: Staging, Production",
             "Exporting the web app for Staging into dist/web/Staging",
@@ -949,11 +955,12 @@ describe("build", () => {
   );
 
   test.concurrent(
-    "a web-only app gets neither file, and one an earlier build wrote is removed",
+    "a web-only app gets neither Expo generated file, writes package.schema.json, and removes a stale app.config.cjs",
     () =>
       withHookRun({ ...BUILD, files: { "package.json": manifestOf(EXAMPLE_CONFIG), "app.config.cjs": APP_CONFIG } }, (run) => {
         expect(run.calls).toEqual(BUILD_CALLS);
-        expect(Object.keys(run.files)).toEqual(["package.json"]);
+        expect(Object.keys(run.files)).toEqual(["package.json", PACKAGE_SCHEMA_FILE]);
+        expect(Record.get(run.files, PACKAGE_SCHEMA_FILE)).toEqual(Option.some(renderPackageSchema(PackageJsonSchema)));
         expect(run.exitCode).toBe(0);
       }),
     TIMEOUT_MS,
@@ -1011,7 +1018,11 @@ describe("build", () => {
     () =>
       withHookRun({ ...BUILD, environment: { JIVE_BUILD_TARGET: "android" } }, (run) => {
         expect(run.calls).toEqual(BUILD_CALLS.slice(0, 1));
-        expect(Record.remove(run.files, "package.json")).toEqual({ "app.config.cjs": APP_CONFIG, "eas.json": EAS_JSON });
+        expect(Record.remove(run.files, "package.json")).toEqual({
+          "app.config.cjs": APP_CONFIG,
+          "eas.json": EAS_JSON,
+          [PACKAGE_SCHEMA_FILE]: renderPackageSchema(PackageJsonSchema),
+        });
         expect(run.stderr).toContain("Skipping web exports for device audit target android (android)\n");
         expect(run.stderr).toContain("Build complete (android)\n");
         expect(run.exitCode).toBe(0);
@@ -1070,7 +1081,7 @@ describe("build", () => {
     () =>
       withHookRun({ ...BUILD, environment: { JIVE_BUILD_TARGET: "banana" } }, (run) => {
         expect(run.calls).toEqual([]);
-        expect(run.stderr).toBe('✗ Unknown JIVE_BUILD_TARGET "banana". Expected one of: web, base, android, ios\n');
+        expect(run.stderr).toBe(lines(`Updated ${PACKAGE_SCHEMA_FILE}`, '✗ Unknown JIVE_BUILD_TARGET "banana". Expected one of: web, base, android, ios'));
         expect(run.exitCode).toBe(1);
       }),
     TIMEOUT_MS,

@@ -1,11 +1,11 @@
 import { afterAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { Option, Record } from "effect";
-import { currentEnvironment } from "jive-abstract-library";
+import { AUDIT_BASE_ENV, AUDIT_FULL_ENV, PACKAGE_SCHEMA_FILE, currentEnvironment, renderPackageSchema } from "jive-abstract-library";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { EXAMPLE_CONFIG, examplePlanApp, packageJsonText } from "../src/internal/public/example-app.test";
-import type { AppExpoConfig } from "../src/internal/public/manifest";
+import { PackageJsonSchema, type AppExpoConfig } from "../src/internal/public/manifest";
 
 /**
  * End-to-end process tests for `jive-app-expo cicd audit`'s incremental web (Playwright) and native (Maestro) E2E
@@ -90,8 +90,9 @@ function makeExpoRepo(options: { readonly maestroExitCode: number; readonly mayb
   });
 
   writeFiles(dir, {
-    ".gitignore": "node_modules\ndist\n.e2e\n",
+    ".gitignore": `node_modules\ndist\n.e2e\n${PACKAGE_SCHEMA_FILE}\n`,
     "package.json": `${packageJson}\n`,
+    [PACKAGE_SCHEMA_FILE]: renderPackageSchema(PackageJsonSchema),
     "renovate.json": `${JSON.stringify({ $schema: "https://docs.renovatebot.com/renovate-schema.json", extends: ["github>jive-sh/.github"] })}\n`,
     "tsconfig.json": `${JSON.stringify({
       compilerOptions: { module: "preserve", moduleResolution: "bundler", noEmit: true, strict: true, skipLibCheck: true, types: ["bun"] },
@@ -147,7 +148,7 @@ function makeExpoRepo(options: { readonly maestroExitCode: number; readonly mayb
   return { dir, binDir, maestroLog, playwrightLog, baseCommit };
 }
 
-const ISOLATED_ENV_VARS = new Set(["EXPO_TOKEN", "JIVE_BUILD_TARGET", "JIVE_DEPLOY_ENVIRONMENT", "JIVE_PIPELINE_CONTEXT"]);
+const ISOLATED_ENV_VARS = new Set(["EXPO_TOKEN", "JIVE_BUILD_TARGET", "JIVE_DEPLOY_ENVIRONMENT", "JIVE_PIPELINE_CONTEXT", AUDIT_BASE_ENV, AUDIT_FULL_ENV]);
 
 async function runAuditPr(fixture: RepoFixture, extraEnv: Readonly<Record<string, string>> = {}) {
   apiRequests.length = 0;
@@ -196,6 +197,7 @@ describe("jive-app-expo cicd audit incremental E2E selection on pull requests", 
 
     const run = await runAuditPr(fixture);
     expect(run.exitCode, run.output).toBe(0);
+    expect(apiRequests.length).toBe(1);
     expect(apiRequests.some((url) => Option.contains(Option.fromNullOr(url.searchParams.get("branch")), "main"))).toBe(true);
     expect(run.output).toContain("Running the 1 of 2 web E2E test file(s) that depend on a changed file:\n  e2e/b.e2e.ts");
     expect(run.output).toContain("web b updated");

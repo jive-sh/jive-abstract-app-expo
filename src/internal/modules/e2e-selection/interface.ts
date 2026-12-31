@@ -1,5 +1,6 @@
-import { Data } from "effect";
+import { Data, type Option } from "effect";
 import type { EffectGen } from "effective-modules";
+import type { AuditContext } from "jive-abstract-library";
 import type { NativePlatform } from "../../public/manifest";
 
 /** Selection outcome for one E2E suite (web Playwright tests or one native platform's Maestro flows). */
@@ -23,10 +24,16 @@ export interface E2ePlan {
   readonly native: ReadonlyArray<PlatformMaestroPlan>;
 }
 
+export interface E2eSelectionInput {
+  readonly nativePlatforms: ReadonlyArray<NativePlatform>;
+  readonly maybeAuditContext: Option.Option<AuditContext>;
+}
+
 export interface IE2eSelection {
   /**
    * Decides which web E2E tests (`e2e/**\/*.e2e.ts`) and native Maestro flows (`e2e/native/**\/*.yaml`) need to run
-   * for the current change, reusing jive-abstract-library's pipeline history, git diff and TS import graph.
+   * for the current change, reusing jive-abstract-library's pipeline history, git diff and TS import graph
+   * (or a pre-resolved `AuditContext` when invoked from `defineAuditCommand`).
    */
-  plan(input: { readonly nativePlatforms: ReadonlyArray<NativePlatform> }): EffectGen<E2ePlan, string>;
+  plan(input: E2eSelectionInput): EffectGen<E2ePlan, string>;
 }

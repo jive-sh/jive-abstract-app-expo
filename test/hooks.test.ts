@@ -1,6 +1,15 @@
 import { describe, expect, test } from "bun:test";
 import { Array as Arr, Option, Record, Schema, pipe } from "effect";
-import { CI_STEP_TIMINGS_ENV, CI_TELEMETRY_ACTIVE_ENV, CI_TELEMETRY_DISABLED_ENV, currentEnvironment } from "jive-abstract-library";
+import {
+  AUDIT_BASE_ENV,
+  AUDIT_FULL_ENV,
+  CI_STEP_TIMINGS_ENV,
+  CI_TELEMETRY_ACTIVE_ENV,
+  CI_TELEMETRY_DISABLED_ENV,
+  PACKAGE_SCHEMA_FILE,
+  currentEnvironment,
+  renderPackageSchema,
+} from "jive-abstract-library";
 import { readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { GENERATED_APP_CONFIG_FILE, renderAppConfig } from "../src/internal/linking/app-config";
@@ -59,6 +68,8 @@ const ISOLATED_ENV_VARS = new Set([
   "JIVE_BUILD_TARGET",
   "JIVE_DEPLOY_ENVIRONMENT",
   "JIVE_PIPELINE_CONTEXT",
+  AUDIT_BASE_ENV,
+  AUDIT_FULL_ENV,
   CI_STEP_TIMINGS_ENV,
   CI_TELEMETRY_ACTIVE_ENV,
 ]);
@@ -104,14 +115,49 @@ describe("the hooks, run against test/fixture", () => {
       expect(build.exitCode, build.stderr).toBe(0);
       for (const environment of LABELS) expect(labelsIn(environment)).toEqual([environment]);
       expect(Object.keys(Schema.decodeUnknownSync(EasJson)(readFixture("eas.json")).build).sort()).toEqual(["production", "staging"]);
+      expect(readFixture(PACKAGE_SCHEMA_FILE)).toBe(renderPackageSchema(PackageJsonSchema));
       expect(readdirSync(FIXTURE_DIR)).not.toContain(GENERATED_APP_CONFIG_FILE);
 
-      const audit = hook("jive:cicd:audit");
+      const audit = hook("jive:cicd:audit", { [AUDIT_FULL_ENV]: "1" });
       expect(audit.exitCode, `${audit.stdout}${audit.stderr}`).toBe(0);
       expect(audit.stderr).toContain("--noEmit -p tsconfig.json");
       expect(audit.stderr).toContain("Every environment has a web export\n");
       expect(audit.stderr).toContain("Nothing to run for web E2E: the package has no e2e/**/*.e2e.ts file\n");
       expect(audit.stderr).toContain("Nothing to run for android native E2E (Maestro): the package has no e2e/native/**/*.yaml flow for android\n");
+
+      const schemaPath = join(FIXTURE_DIR, PACKAGE_SCHEMA_FILE);
+      const originalSchema = readFixture(PACKAGE_SCHEMA_FILE);
+      const packageJsonPath = join(FIXTURE_DIR, "package.json");
+      const originalPackageJson = readFixture("package.json");
+      try {
+        rmSync(schemaPath);
+        const missingSchema = hook("jive:cicd:audit");
+        expect(missingSchema.exitCode).toBe(1);
+        expect(missingSchema.stderr).toContain("package.schema.json is missing. Run `bun run jive:cicd:build` or `bun run dev`");
+
+        writeFileSync(schemaPath, "{}\n");
+        const staleSchema = hook("jive:cicd:audit");
+        expect(staleSchema.exitCode).toBe(1);
+        expect(staleSchema.stderr).toContain(
+          "package.schema.json is out of date and does not match this abstract's generated schema. Run `bun run jive:cicd:build` or `bun run dev`",
+        );
+
+        writeFileSync(schemaPath, originalSchema);
+        const parsed: Record<string, unknown> = JSON.parse(originalPackageJson);
+        writeFileSync(packageJsonPath, `${JSON.stringify({ ...parsed, $schema: "./wrong.schema.json" }, JSON.parse("null"), 2)}\n`);
+        const wrongRef = hook("jive:cicd:audit");
+        expect(wrongRef.exitCode).toBe(1);
+        expect(wrongRef.stderr).toContain('package.json must declare "$schema": "./package.schema.json"');
+
+        writeFileSync(packageJsonPath, `${JSON.stringify(Record.remove(parsed, "$schema"), JSON.parse("null"), 2)}\n`);
+        const missingRef = hook("jive:cicd:audit");
+        expect(missingRef.exitCode).toBe(1);
+        expect(missingRef.stderr).toContain('package.json must declare "$schema": "./package.schema.json"');
+      } finally {
+        writeFileSync(packageJsonPath, originalPackageJson);
+        writeFileSync(schemaPath, originalSchema);
+      }
+
       for (const environment of ["Staging", "Preview"]) rmSync(join(FIXTURE_DIR, "dist", "web", environment, "index.html"));
       const incomplete = hook("jive:cicd:audit");
       expect(incomplete.exitCode).toBe(1);

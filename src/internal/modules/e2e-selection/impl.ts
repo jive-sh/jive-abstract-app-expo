@@ -1,6 +1,6 @@
 import { Effect, FileSystem, Option, Schema, pipe } from "effect";
 import { implementing, type EffectGen } from "effective-modules";
-import { Git, PipelineHistory, TEST_FILE, TestSelector, findChangedFiles, type TestSelection } from "jive-abstract-library";
+import { Git, PipelineHistory, TEST_FILE, TestSelector, findChangedFiles, type ChangedFiles, type TestSelection } from "jive-abstract-library";
 import { resolve } from "node:path";
 import * as ts from "typescript";
 import { decodeJsonText } from "../../common/json";
@@ -9,7 +9,7 @@ import { selectMaestroFlowsAffectedBy } from "../../e2e/maestro-graph";
 import { assessAppBundleImpact } from "../../e2e/platform-impact";
 import type { NativePlatform } from "../../public/manifest";
 import { appExpoModules } from "../index";
-import { E2eSuiteSelection, type E2ePlan, type IE2eSelection, type PlatformMaestroPlan } from "./interface";
+import { E2eSuiteSelection, type E2ePlan, type E2eSelectionInput, type IE2eSelection, type PlatformMaestroPlan } from "./interface";
 
 const PackageMain = Schema.Struct({ main: Schema.OptionFromOptionalKey(Schema.NonEmptyString) });
 const CODE_FILE = /\.(?:[cm]?[jt]s|[jt]sx)$/;
@@ -25,8 +25,13 @@ export class E2eSelectionImpl
   extends implementing(appExpoModules.E2eSelection).uses(Git, PipelineHistory, TestSelector, FileSystem.FileSystem)
   implements IE2eSelection
 {
-  *plan(input: { readonly nativePlatforms: ReadonlyArray<NativePlatform> }): EffectGen<E2ePlan, string> {
-    const allFiles = yield* this.dependencies.Git.listFiles();
+  *plan(input: E2eSelectionInput): EffectGen<E2ePlan, string> {
+    let allFiles: ReadonlyArray<string>;
+    if (Option.isSome(input.maybeAuditContext)) {
+      allFiles = input.maybeAuditContext.value.trackedFiles;
+    } else {
+      allFiles = yield* this.dependencies.Git.listFiles();
+    }
     const webFiles = discoverWebE2eFiles(allFiles);
     const nativeSuites = input.nativePlatforms.map((platform) => ({
       platform,
@@ -41,11 +46,16 @@ export class E2eSelectionImpl
       };
     }
 
-    const changed = yield* pipe(
-      Effect.gen(findChangedFiles),
-      Effect.provideService(PipelineHistory, this.dependencies.PipelineHistory),
-      Effect.provideService(Git, this.dependencies.Git),
-    );
+    let changed: ChangedFiles;
+    if (Option.isSome(input.maybeAuditContext)) {
+      changed = input.maybeAuditContext.value.changed;
+    } else {
+      changed = yield* pipe(
+        Effect.gen(findChangedFiles),
+        Effect.provideService(PipelineHistory, this.dependencies.PipelineHistory),
+        Effect.provideService(Git, this.dependencies.Git),
+      );
+    }
     if (changed._tag === "Unavailable") {
       return {
         web: webFiles.length === 0 ? E2eSuiteSelection.Empty() : E2eSuiteSelection.Everything({ files: webFiles, reason: changed.reason }),
@@ -84,7 +94,12 @@ export class E2eSelectionImpl
       if (impact._tag === "Affected") {
         web = E2eSuiteSelection.Everything({ files: webFiles, reason: impact.reason });
       } else {
-        const selected = yield* this.dependencies.TestSelection.selectFilesAffectedBy({ changedFiles: changed.files, candidateFiles: webFiles });
+        let selected: TestSelection;
+        if (Option.isSome(input.maybeAuditContext)) {
+          selected = input.maybeAuditContext.value.selectAffected(webFiles);
+        } else {
+          selected = yield* this.dependencies.TestSelection.selectFilesAffectedBy({ changedFiles: changed.files, candidateFiles: webFiles });
+        }
         web = toSuiteSelection({ selection: selected, allFiles: webFiles });
       }
     }

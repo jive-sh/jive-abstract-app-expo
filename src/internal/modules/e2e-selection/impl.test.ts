@@ -1,7 +1,20 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import { BunFileSystem } from "@effect/platform-bun";
-import { Effect, Layer, pipe } from "effect";
-import { ChangesSince, GitImpl, LastPassedRun, OSPlatformImpl, PipelineHistory, TestSelectionImpl } from "jive-abstract-library";
+import { Effect, Layer, Option, pipe } from "effect";
+import {
+  ChangeImpact,
+  ChangedFiles,
+  ChangesSince,
+  GitImpl,
+  LastPassedRun,
+  LocalBaseCommit,
+  OSPlatformImpl,
+  PipelineHistory,
+  TestSelection,
+  TestSelectionImpl,
+  withCiStepTiming,
+  type AuditContext,
+} from "jive-abstract-library";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -53,7 +66,9 @@ async function planE2e(input: {
 }): Promise<E2ePlan> {
   const dir = makeAppDir(input.files);
   const previousCwd = process.cwd();
+  const maybePreviousGitHubActions = Option.fromUndefinedOr(process.env["GITHUB_ACTIONS"]);
   process.chdir(dir);
+  process.env["GITHUB_ACTIONS"] = "true";
   try {
     const filePaths = Object.keys(input.files);
     const gitLayer = GitImpl.mockLayer({
@@ -65,6 +80,9 @@ async function planE2e(input: {
       },
       *listFilesChangedSince() {
         return ChangesSince.Listed({ files: input.changedFiles });
+      },
+      *findLocalBaseCommit() {
+        return LocalBaseCommit.NotFound({ reason: "no remote base" });
       },
     });
     const historyLayer = Layer.succeed(PipelineHistory, {
@@ -88,13 +106,18 @@ async function planE2e(input: {
     return await Effect.runPromise(
       pipe(
         Effect.gen(function* () {
-          return yield* (yield* appExpoModules.E2eSelection).plan({ nativePlatforms: input.nativePlatforms });
+          return yield* (yield* appExpoModules.E2eSelection).plan({ nativePlatforms: input.nativePlatforms, maybeAuditContext: Option.none() });
         }),
         Effect.provide(layer),
       ),
     );
   } finally {
     process.chdir(previousCwd);
+    if (Option.isSome(maybePreviousGitHubActions)) {
+      process.env["GITHUB_ACTIONS"] = maybePreviousGitHubActions.value;
+    } else {
+      delete process.env["GITHUB_ACTIONS"];
+    }
   }
 }
 
@@ -238,5 +261,74 @@ describe("E2eSelectionImpl", () => {
       web: E2eSuiteSelection.Affected({ files: [], total: 2 }),
       native: [{ platform: "android", selection: E2eSuiteSelection.Affected({ files: [], total: 3 }) }],
     });
+  });
+
+  test("reuses a pre-resolved AuditContext without invoking PipelineHistory, Git.listFiles, or TestSelection again", async () => {
+    const dir = makeAppDir(SAMPLE_APP);
+    const previousCwd = process.cwd();
+    process.chdir(dir);
+    try {
+      const filePaths = Object.keys(SAMPLE_APP);
+      const changedFiles = ["e2e/support/profileHelper.ts"];
+      const auditContext: AuditContext = {
+        rootDir: dir,
+        trackedFiles: filePaths,
+        changed: ChangedFiles.Compared({ commitSha: "abc123", runUrl: "https://github.com/jive-sh/app/actions/runs/1", files: changedFiles }),
+        impact: ChangeImpact.Scoped({ dirtyFiles: changedFiles, dirtyPackages: [], notes: [] }),
+        changedFiles,
+        maybeAffectedFiles: Option.some(["e2e/profile.e2e.ts", ...changedFiles]),
+        affectedFiles: ["e2e/profile.e2e.ts", ...changedFiles],
+        isFullAudit: false,
+        maybeFullAuditReason: Option.none(),
+        selectAffected: (candidateFiles) => TestSelection.Affected({ testFiles: ["e2e/profile.e2e.ts"], total: candidateFiles.length }),
+        withScratchDir: (_name, use) => use(dir),
+        withCiStepTiming,
+      };
+      const gitLayer = GitImpl.mockLayer({
+        *listFiles() {
+          return yield* Effect.fail("Git.listFiles should not be called when AuditContext is provided");
+        },
+        *listTrackedFiles() {
+          return filePaths;
+        },
+      });
+      const historyLayer = Layer.succeed(PipelineHistory, {
+        *findLastPassedRun() {
+          return yield* Effect.die("PipelineHistory should not be called when AuditContext is provided");
+        },
+      });
+      const testSelectionLayer = TestSelectionImpl.mockLayer({
+        *selectFilesAffectedBy() {
+          return yield* Effect.fail("TestSelection should not be called when AuditContext is provided");
+        },
+      });
+      const osLayer = OSPlatformImpl.mockLayer({
+        *getCurrentDirectory() {
+          return dir;
+        },
+      });
+      const layer = pipe(
+        E2eSelectionImpl.Layer,
+        Layer.provideMerge(testSelectionLayer),
+        Layer.provideMerge(historyLayer),
+        Layer.provideMerge(gitLayer),
+        Layer.provideMerge(osLayer),
+        Layer.provideMerge(BunFileSystem.layer),
+      );
+      const plan = await Effect.runPromise(
+        pipe(
+          Effect.gen(function* () {
+            return yield* (yield* appExpoModules.E2eSelection).plan({ nativePlatforms: ["android"], maybeAuditContext: Option.some(auditContext) });
+          }),
+          Effect.provide(layer),
+        ),
+      );
+      expect(plan).toEqual({
+        web: E2eSuiteSelection.Affected({ files: ["e2e/profile.e2e.ts"], total: 2 }),
+        native: [{ platform: "android", selection: E2eSuiteSelection.Affected({ files: [], total: 3 }) }],
+      });
+    } finally {
+      process.chdir(previousCwd);
+    }
   });
 });

@@ -1,4 +1,5 @@
 import { Effect, FileSystem, Option, pipe } from "effect";
+import { OSPlatform, buildPackageManifest } from "jive-abstract-library";
 import { join } from "node:path";
 import { BUILD_TARGET_ENV_VAR_NAME, resolveBuildTarget } from "../../common/build-target";
 import { makeCicdCommand } from "../../common/command";
@@ -8,14 +9,17 @@ import { appConfigErrors } from "../../eas-project/requirements";
 import { deployableEnvironments } from "../../hosting/web-target";
 import { GENERATED_APP_CONFIG_FILE, renderAppConfig } from "../../linking/app-config";
 import { appExpoModules } from "../../modules";
+import { validateAppExpoManifest } from "../../modules/package/impl";
 import { renderEasJson } from "../../native/eas-json";
-import { ABSTRACT_KEY } from "../../public/manifest";
+import { ABSTRACT_KEY, PackageJsonSchema } from "../../public/manifest";
 
 export const build = makeCicdCommand(
   "build",
-  "check the app is ready to deploy, write eas.json and the universal links config, and export the web app once per environment (target-aware via JIVE_BUILD_TARGET)",
+  "validate package.json, check the app is ready to deploy, write eas.json, package.schema.json, and the universal links config, and export the web app once per environment (target-aware via JIVE_BUILD_TARGET)",
   function* () {
-    const config = (yield* (yield* appExpoModules.Package).load()).jive[ABSTRACT_KEY];
+    const rootDir = yield* (yield* OSPlatform).getCurrentDirectory();
+    const packageJson = yield* buildPackageManifest({ rootDir, schema: PackageJsonSchema, maybeJsonSchema: Option.none() }, validateAppExpoManifest);
+    const config = packageJson.jive[ABSTRACT_KEY];
     const target = yield* resolveBuildTarget(config, environmentVariable(BUILD_TARGET_ENV_VAR_NAME));
     const expo = yield* appExpoModules.Expo;
 

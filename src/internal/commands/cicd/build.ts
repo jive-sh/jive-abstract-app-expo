@@ -1,17 +1,36 @@
 import { Effect, FileSystem, Option, pipe } from "effect";
-import { OSPlatform, buildPackageManifest } from "jive-abstract-library";
+import { OSPlatform, buildPackageManifest, readOptionalPipelineContext } from "jive-abstract-library";
 import { join } from "node:path";
-import { BUILD_TARGET_ENV_VAR_NAME, resolveBuildTarget } from "../../common/build-target";
+import { BUILD_TARGET_ENV_VAR_NAME, resolveBuildTarget, selectDeployEnvironments } from "../../common/build-target";
 import { makeCicdCommand } from "../../common/command";
 import { environmentVariable } from "../../common/environment";
 import { webExportDir } from "../../common/web-export";
 import { appConfigErrors } from "../../eas-project/requirements";
+import { PREVIEW_CLIENT_PATH, renderPreviewClient } from "../../hosting/preview-client-file";
 import { deployableEnvironments } from "../../hosting/web-target";
 import { GENERATED_APP_CONFIG_FILE, renderAppConfig } from "../../linking/app-config";
 import { appExpoModules } from "../../modules";
 import { validateAppExpoManifest } from "../../modules/package/impl";
 import { renderEasJson } from "../../native/eas-json";
-import { ABSTRACT_KEY, PackageJsonSchema } from "../../public/manifest";
+import { ABSTRACT_KEY, PREVIEW_ENVIRONMENT, PackageJsonSchema, type PackageJson } from "../../public/manifest";
+
+/**
+ * In a run that deploys a preview, chooses the client the preview is built with, and answers the file that says which. None
+ * for an app that names no client, and for any other run, whose exports are all built with what is installed.
+ */
+function* clientForPreview(input: { readonly rootDir: string; readonly packageJson: PackageJson }) {
+  const config = input.packageJson.jive[ABSTRACT_KEY];
+  const maybeClient = Option.flatMap(config.preview, (preview) => preview.client);
+  if (Option.isNone(maybeClient)) return Option.none<string>();
+  const maybeContext = Option.filter(yield* readOptionalPipelineContext("build"), (context) =>
+    selectDeployEnvironments({ config, maybeCicd: input.packageJson.jive.cicd, context }).includes(PREVIEW_ENVIRONMENT),
+  );
+  if (Option.isNone(maybeContext)) return Option.none<string>();
+  const context = maybeContext.value;
+  const clients = yield* appExpoModules.PreviewClients;
+  const client = yield* clients.useForBranch({ appDir: input.rootDir, packageName: maybeClient.value, branch: context.sourceBranch });
+  return Option.some(renderPreviewClient({ client, context }));
+}
 
 export const build = makeCicdCommand(
   "build",
@@ -68,11 +87,22 @@ export const build = makeCicdCommand(
       return;
     }
 
-    // One export per environment, because each inlines its own variables; deploy then uploads the one it needs.
+    // One export per environment, because each inlines its own variables; deploy then uploads the one it needs. Preview is
+    // the last, so every other one is exported before the branch's client takes the installed one's place.
     for (const { name, settings } of deployableEnvironments(config)) {
       const outputDir = webExportDir(name);
+      const maybePreviewClient = name === PREVIEW_ENVIRONMENT ? yield* clientForPreview({ rootDir, packageJson }) : Option.none<string>();
       yield* Effect.log(`Exporting the web app for ${name} into ${outputDir}`);
       yield* expo.exportWeb({ outputDir, variables: settings.variables });
+      if (Option.isSome(maybePreviewClient)) {
+        const fs = yield* FileSystem.FileSystem;
+        const file = join(outputDir, PREVIEW_CLIENT_PATH);
+        yield* pipe(
+          fs.makeDirectory(outputDir, { recursive: true }),
+          Effect.andThen(fs.writeFileString(file, maybePreviewClient.value)),
+          Effect.mapError((e) => `Cannot write ${file}: ${e.message}`),
+        );
+      }
     }
     yield* Effect.log("Build complete");
   },

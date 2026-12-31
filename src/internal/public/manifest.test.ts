@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { Option, Record, Schema } from "effect";
 import type { CicdConfig } from "jive-abstract-library";
 import { EXAMPLE_CONFIG, exampleApp, examplePlanApp, packageJsonText } from "./example-app.test";
-import { ABSTRACT_KEY, AppExpoSchema, PackageJsonSchema, crossFieldErrors, type AppExpoConfig, type EnvironmentConfig } from "./manifest";
+import { ABSTRACT_KEY, AppExpoSchema, PackageJsonSchema, crossFieldErrors, previewClientErrors, type AppExpoConfig, type EnvironmentConfig } from "./manifest";
 
 /** The `app-expo` block as package.json holds it, each field as its JSON text, so a test can write a field's null. */
 const FIELDS = {
@@ -92,6 +92,31 @@ describe("PackageJsonSchema", () => {
     expect(text).not.toContain("jive:cicd:get-config");
     expect(text).toContain("jive:cicd:build:plan");
     expect(decodePackage(text).jive.cicd).toEqual(Option.none());
+  });
+
+  test("a preview's client may be left out, and is an npm package's name among the app's dependencies", () => {
+    const appWith = (client: string, dependencies: Readonly<Record<string, string>>) => {
+      const maybePreview = Option.map(EXAMPLE_CONFIG.preview, (settings) => ({ ...settings, client: Option.some(client) }));
+      return decodePackage(packageJsonText({ ...examplePlanApp({ ...EXAMPLE_CONFIG, preview: maybePreview }), dependencies: Option.some(dependencies) }));
+    };
+    expect(previewClientErrors(decodePackage(packageJsonText(examplePlanApp(EXAMPLE_CONFIG))))).toEqual([]);
+    expect(previewClientErrors(appWith("@example/server-client", { "@example/server-client": "1.3.0" }))).toEqual([]);
+    expect(previewClientErrors(appWith("@example/server-client", { expo: "58.0.0" }))).toEqual([
+      'jive.app-expo.preview.client is "@example/server-client", which is not in dependencies: a branch without a client of its own is previewed with that one',
+    ]);
+  });
+
+  test("a preview's client is no path, tag, version or address", () => {
+    const named = (client: string) => () => {
+      const preview = JSON.stringify({ easEnvironment: "preview", variables: {}, client });
+      return Schema.decodeUnknownSync(Schema.fromJsonString(AppExpoSchema))(
+        `{ "web": { "subdomain": "my-app" }, "domain": null, "native": { "platforms": [], "distribution": "internal" }, "environments": {}, "preview": ${preview} }`,
+      );
+    };
+    expect(named("@example/server-client")).not.toThrow();
+    for (const client of ["", "..", "../x", "@example/..", "@example/x/../../y", "x@latest", "@example/x@1.0.0", "https://evil.example/x.tgz", "npm:x"]) {
+      expect(named(client)).toThrow();
+    }
   });
 
   test("still accepts a legacy manifest with jive.cicd and get-config", () => {

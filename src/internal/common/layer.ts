@@ -11,6 +11,7 @@ import { ExpoImpl } from "../modules/expo/impl";
 import { ExpoApiImpl } from "../modules/expo-api/impl";
 import { MaestroImpl } from "../modules/maestro/impl";
 import { PackageImpl } from "../modules/package/impl";
+import { PreviewClientsImpl } from "../modules/preview-clients/impl";
 import { ProcessImpl } from "../modules/process/impl";
 import { SigningCredentialsImpl } from "../modules/signing-credentials/impl";
 import { SiteInstallLinksImpl } from "../modules/site-install-links/impl";
@@ -44,6 +45,7 @@ export const layerLive = pipe(
   Layer.provideMerge(ExpoApiImpl.Layer),
   Layer.provideMerge(EasImpl.Layer),
   Layer.provideMerge(ExpoImpl.Layer),
+  Layer.provideMerge(PreviewClientsImpl.Layer),
   Layer.provideMerge(PackageImpl.Layer),
   Layer.provideMerge(ProcessImpl.Layer),
   Layer.provideMerge(libraryLayers),

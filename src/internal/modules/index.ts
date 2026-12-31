@@ -8,6 +8,7 @@ import type { IExpo } from "./expo/interface";
 import type { IExpoApi } from "./expo-api/interface";
 import type { IMaestro } from "./maestro/interface";
 import type { IPackage } from "./package/interface";
+import type { IPreviewClients } from "./preview-clients/interface";
 import type { IProcess } from "./process/interface";
 import type { ISigningCredentials } from "./signing-credentials/interface";
 import type { ISiteInstallLinks } from "./site-install-links/interface";
@@ -17,6 +18,7 @@ export enum AppExpoModules {
   Process = "Process",
   Package = "Package",
   Expo = "Expo",
+  PreviewClients = "PreviewClients",
   Eas = "Eas",
   ExpoApi = "ExpoApi",
   CustomDomains = "CustomDomains",
@@ -35,6 +37,7 @@ export const appExpoModules = interfaces<
     Process: IProcess;
     Package: IPackage;
     Expo: IExpo;
+    PreviewClients: IPreviewClients;
     Eas: IEas;
     ExpoApi: IExpoApi;
     CustomDomains: ICustomDomains;

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { Option, Record, Schema } from "effect";
-import { BuildPlan, PACKAGE_SCHEMA_FILE, UnifiedDeployPlan, renderPackageSchema } from "jive-abstract-library";
+import { BuildPlan, PACKAGE_SCHEMA_FILE, UnifiedDeployPlan, previewBranchTag, renderPackageSchema } from "jive-abstract-library";
 import { PackageJsonSchema } from "../src/internal/public/manifest";
 import { EXAMPLE_CONFIG, examplePlanApp, packageJsonText } from "../src/internal/public/example-app.test";
 import {
@@ -941,6 +941,68 @@ describe("build", () => {
       }),
     TIMEOUT_MS,
   );
+
+  const CLIENT = "@example/server-client";
+  const withClient = examplePlanApp({
+    ...EXAMPLE_CONFIG,
+    preview: Option.map(EXAMPLE_CONFIG.preview, (preview) => ({ ...preview, client: Option.some(CLIENT) })),
+  });
+  const PULL_REQUEST = contextFor({ type: "PULL_REQUEST", id: "42", destinationBranch: "main" });
+  const TAG = previewBranchTag("main");
+  const ASKED = `GET https://registry.npmjs.org/@example%2fserver-client/${TAG} (no authorization)`;
+  const CLIENT_BUILD: HookInput = {
+    ...BUILD,
+    environment: { JIVE_PIPELINE_CONTEXT: PULL_REQUEST },
+    files: {
+      "package.json": packageJsonText({ ...withClient, dependencies: Option.some({ [CLIENT]: "1.3.0" }) }),
+      [`node_modules/${CLIENT}/package.json`]: `{ "name": "${CLIENT}", "version": "1.3.0" }`,
+    },
+    replies: [{ matching: TAG, reply: { status: 404, contentType: "application/json", body: `"version not found: ${TAG}"` } }],
+  };
+
+  test.concurrent(
+    "a pull request asks npm for its branch's client only once every other environment is exported, and its preview says which it got",
+    () =>
+      withHookRun(CLIENT_BUILD, (run) => {
+        expect(run.calls).toEqual([...BUILD_CALLS.slice(0, -1), ASKED, exported("Preview")]);
+        expect(Record.get(run.files, "dist/web/Preview/preview-client.json")).toEqual(
+          Option.some(lines("{", '  "branch": "main",', `  "commit": "${SHA}",`, `  "client": "${CLIENT}@1.3.0",`, '  "isOfSameBranch": false', "}")),
+        );
+        expect(run.stderr).toContain(
+          `Preview talks to the server of ${CLIENT}@1.3.0, the app's own dependency: npm has no ${CLIENT} tagged "${TAG}" for branch "main"\n`,
+        );
+        expect(run.exitCode).toBe(0);
+      }),
+    TIMEOUT_MS,
+  );
+
+  test.concurrent(
+    "stops before the preview's export when npm can't say whether the branch has a client",
+    () =>
+      withHookRun(withReply(CLIENT_BUILD, TAG, { status: 503, contentType: "text/plain", body: "busy" }), (run) => {
+        expect(run.calls).toEqual([...BUILD_CALLS.slice(0, -1), ASKED]);
+        expect(run.stderr).toContain("✗ Cannot tell whether npm has a preview for this branch: ");
+        expect(run.exitCode).toBe(1);
+      }),
+    TIMEOUT_MS,
+  );
+
+  const others: ReadonlyArray<{ readonly name: string; readonly environment: HookInput["environment"] }> = [
+    { name: "a push to main", environment: { JIVE_PIPELINE_CONTEXT: contextFor({ type: "COMMIT" }) } },
+    { name: "a build by hand", environment: {} },
+  ];
+  for (const { name, environment } of others) {
+    test.concurrent(
+      `${name} exports every environment with what is installed, asking npm nothing`,
+      () =>
+        withHookRun({ ...CLIENT_BUILD, environment }, (run) => {
+          expect(run.calls).toEqual(BUILD_CALLS);
+          expect(Object.keys(run.files)).not.toContain("dist/web/Preview/preview-client.json");
+          expect(run.exitCode).toBe(0);
+        }),
+      TIMEOUT_MS,
+    );
+  }
 
   test.concurrent(
     "store builds have no APK profile",

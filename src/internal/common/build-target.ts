@@ -134,7 +134,7 @@ export function computeExpoBuildPlan(input: {
 }
 
 /** Selects the environments to deploy for a pipeline run in unified `plan` mode. */
-function selectDeployEnvironments(input: {
+export function selectDeployEnvironments(input: {
   readonly config: AppExpoConfig;
   readonly maybeCicd: Option.Option<CicdConfig>;
   readonly context: PipelineContext;

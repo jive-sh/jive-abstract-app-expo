@@ -109,7 +109,7 @@ export interface EnvironmentSettings {
 export function deployableEnvironments(config: AppExpoConfig): ReadonlyArray<{ readonly name: string; readonly settings: EnvironmentSettings }> {
   return [
     ...Object.entries(config.environments).map(([name, settings]) => ({ name, settings })),
-    ...Option.toArray(Option.map(config.preview, (settings) => ({ name: PREVIEW_ENVIRONMENT, settings }))),
+    ...Option.toArray(Option.map(config.preview, ({ easEnvironment, variables }) => ({ name: PREVIEW_ENVIRONMENT, settings: { easEnvironment, variables } }))),
   ];
 }
 

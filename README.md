@@ -79,7 +79,7 @@ building or passing its own audit fails this package's audit.
     "dev": "jive-app-expo dev"
   },
   "dependencies": { "expo": "~58.0.19" },
-  "devDependencies": { "@types/bun": "^1.5.0", "eas-cli": "^25.3.0", "jive-abstract-app-expo": "^0.18.0", "playwright": "^1.66.1", "typescript": "~6.0.3" },
+  "devDependencies": { "@types/bun": "^1.5.0", "eas-cli": "^25.3.0", "jive-abstract-app-expo": "^0.19.0", "playwright": "^1.66.1", "typescript": "~6.0.3" },
   "jive": {
     "app-expo": {
       "web": { "subdomain": "my-app" },
@@ -200,7 +200,7 @@ An app moving from a version before 0.11.0, whose audit checked only the web exp
 | Hook | Behavior |
 | --- | --- |
 | `build:plan` | Validates `package.json` and prints the CI/CD `BuildPlan` JSON: always the primary `web` build & audit leg (defaulting to `ubuntu-latest`, `requiredSecrets: []`), plus one parallel matrix leg per entry in `jive["app-expo"].audits.devices` (defaulting to `ubuntu-latest` for `android` and `macos-latest` for `ios`). |
-| `build` | Target-aware via `JIVE_BUILD_TARGET`. Writes `package.schema.json` (and sets `"$schema": "./package.schema.json"` via `jive-abstract-library`'s `buildPackageManifest`), validates `package.json` (schema and cross-field rules), writes `app.config.cjs` when a domain and native platforms are set (or removes a stale generated one), checks the Expo config, and writes `eas.json` when native platforms are on. When `JIVE_BUILD_TARGET` is unset (local dev) or `"web"`, exports the web app into `dist/web/<environment>` for every deployable environment. When `JIVE_BUILD_TARGET` is `"base"` (the `assemble` job), verifies and preserves the downloaded `dist/web/` exports without wiping or re-exporting them. When `JIVE_BUILD_TARGET` names a device-audit target (e.g. `"android"` or `"ios"`), skips web exports. Never contacts EAS. |
+| `build` | Target-aware via `JIVE_BUILD_TARGET`. Writes `package.schema.json` (and sets `"$schema": "./package.schema.json"` via `jive-abstract-library`'s `buildPackageManifest`), validates `package.json` (schema and cross-field rules), writes `app.config.cjs` when a domain and native platforms are set (or removes a stale generated one), checks the Expo config, and writes `eas.json` when native platforms are on. When `JIVE_BUILD_TARGET` is unset (local dev) or `"web"`, exports the web app into `dist/web/<environment>` for every deployable environment, Preview last and, in a run that deploys one, with [its branch's client](#a-preview-with-its-branchs-server) when `preview.client` names one. When `JIVE_BUILD_TARGET` is `"base"` (the `assemble` job), verifies and preserves the downloaded `dist/web/` exports without wiping or re-exporting them. When `JIVE_BUILD_TARGET` names a device-audit target (e.g. `"android"` or `"ios"`), skips web exports. Never contacts EAS. |
 | `audit` | Built on `jive-abstract-library`'s `defineAuditCommand` (supporting `--all` and `JIVE_AUDIT_FULL=1` to bypass affected-file scoping) and target-aware via `JIVE_BUILD_TARGET`. Always validates `package.json` (schema and cross-field rules), verifies `"$schema": "./package.schema.json"`, and verifies `package.schema.json` exists and matches the current generated schema (`auditPackageManifest`). When unset (local dev), runs the shared in-process library audit ([What the audit needs](#what-the-audit-needs)), checks every web export, and runs affected Playwright web E2E and Maestro native E2E suites using the single shared `AuditContext`. On `"web"`, runs the shared in-process library audit, web export check, Playwright web E2E, and Maestro E2E only for native platforms not covered by a dedicated `audits.devices` leg. On a device-audit target (e.g. `"android"`, `"ios"`, or a named device entry in `audits.devices`), skips library/web checks and runs only manifest validation plus that target's affected Maestro flows. On `"base"`, validates the manifest and verifies every web export exists. When `JIVE_CI_STEP_TIMINGS_FILE` is set, records `audit:manifest`, `audit:app-expo`, `audit:web-export-check`, `audit:e2e-web`, and `audit:e2e-native` alongside `jive-abstract-library`'s audit sub-steps. |
 | `deploy:plan` | When `JIVE_DEPLOY_ENVIRONMENT` is unset (unified `plan` mode), prints a `UnifiedDeployPlan` scheduling every environment matching the run's branch/event (`Deploy <environment>`, `runsOn`, `requiredSecrets: ["EXPO_TOKEN"]`, sequential ordering). When `JIVE_DEPLOY_ENVIRONMENT` is set (transitional legacy mode), prints `{"deploy":true,"url":…}` for that single environment. |
 | `upload-artifacts` | Nothing; the pipeline's artifact already carries `dist/`, `app.config.cjs`, and `eas.json`. |
@@ -243,6 +243,40 @@ closes, and previews don't use up aliases, which EAS caps per plan (5 on Free,
 `eas.json` is generated from `package.json` on every build: one profile per environment, the profile and
 its `channel` both the environment's name in lowercase (EAS rejects capitals in channel names). Keep it out
 of git.
+
+### A preview with its branch's server
+
+An app that calls a server through an npm client, as [jive-abstract-backend-convex](https://github.com/jive-sh/jive-abstract-backend-convex#the-published-client)
+publishes one for each deploy, can have its previews talk to the server's preview of the same branch. Name the client, which must
+be in `dependencies`:
+
+```jsonc
+"preview": { "easEnvironment": "preview", "variables": {}, "client": "@example/server-client" }
+```
+
+In a run that deploys a preview, `build` exports every other environment with what is installed, then asks npm for that package
+under the tag of the run's branch ([`previewBranchTag`](https://github.com/jive-sh/jive-abstract-library)):
+
+- **npm has it:** the preview is exported with that client, and talks to that branch's server.
+- **npm has none (404):** the preview is exported with the installed client, and talks to whatever server that names.
+- **Anything else** fails the build, rather than preview the wrong server.
+
+The log says which it was, and so does the preview at `/preview-client.json`:
+
+```json
+{ "branch": "new-login", "commit": "1a2b3c4d…", "client": "@example/server-client@1.4.0-preview-5e6f7081", "isOfSameBranch": true }
+```
+
+- **Nothing is installed.** The client's archive is downloaded from npm's own registry, whatever registry the app's settings
+  name, checked against the SHA-512 npm recorded, its name and its version, and its files are written into `node_modules`. So no
+  install script runs, and `package.json` and `bun.lock` stay as they are. A tag on anything but a preview version of that very package
+  is refused.
+- **The rest of that job uses it too.** The audit then type-checks and tests the app against the client it is previewed with, so
+  an app that calls a function only the branch's server has gets a preview. The same app fails its audit on `main`
+  until `package.json` names a released client with that function, so release the server and update the dependency before merging.
+- **The server's preview must be published first.** An app built before it gets the installed client: run its pipeline again. A
+  tag stays when its branch is gone, so a new branch that takes an old one's name gets that branch's last client.
+- **By hand**, with no `JIVE_PIPELINE_CONTEXT`, `build` leaves the installed client alone.
 
 ## End-to-end tests
 

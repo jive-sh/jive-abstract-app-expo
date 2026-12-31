@@ -16,7 +16,7 @@ export const EXAMPLE_CONFIG: AppExpoConfig = {
     Staging: { web: { alias: "staging" }, easEnvironment: "preview", variables: { EXPO_PUBLIC_LABEL: "Staging" }, branch: Option.none() },
     Production: { web: "production", easEnvironment: "production", variables: { EXPO_PUBLIC_LABEL: "Production" }, branch: Option.none() },
   },
-  preview: Option.some({ easEnvironment: "preview", variables: { EXPO_PUBLIC_LABEL: "Preview" } }),
+  preview: Option.some({ easEnvironment: "preview", variables: { EXPO_PUBLIC_LABEL: "Preview" }, client: Option.none() }),
   audits: Option.none(),
 };
 

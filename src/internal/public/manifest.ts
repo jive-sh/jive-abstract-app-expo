@@ -1,4 +1,4 @@
-import { Option, Schema } from "effect";
+import { Option, Record, Schema } from "effect";
 import { RunsOn, makeJivePackageJsonSchema, type CicdConfig } from "jive-abstract-library";
 import { CHANNEL_PATTERN, nativeChannel } from "../native/eas-json";
 
@@ -99,9 +99,18 @@ const EnvironmentSchema = Schema.Struct({
 });
 export type EnvironmentConfig = Schema.Schema.Type<typeof EnvironmentSchema>;
 
+/** An npm package's name, which is also its folder in node_modules, so it can't lead out of it. */
+const NpmPackageName = Schema.NonEmptyString.check(Schema.isPattern(/^(?:@[a-z0-9-~][a-z0-9-._~]*\/)?[a-z0-9-~][a-z0-9-._~]*$/));
+
 const PreviewSchema = Schema.Struct({
   easEnvironment: EasEnvironment,
   variables: Variables,
+  client: Schema.OptionFromOptionalKey(
+    NpmPackageName.annotate({
+      description:
+        'The dependency through which the app reaches its server, e.g. "@example/server-client", when the server publishes a client for each branch (as jive-abstract-backend-convex does). A preview is then built with the client of the branch of the same name, and so talks to that branch\'s server; with none for the branch, it is built with the installed dependency. Omit it when the app has no such client.',
+    }),
+  ),
 });
 export type PreviewConfig = Schema.Schema.Type<typeof PreviewSchema>;
 
@@ -274,6 +283,15 @@ export function crossFieldErrors(maybeCicd: Option.Option<CicdConfig>, appExpo: 
 
 export const PackageJsonSchema = makeJivePackageJsonSchema({ [ABSTRACT_KEY]: AppExpoSchema });
 export type PackageJson = Schema.Schema.Type<typeof PackageJsonSchema>;
+
+/** A preview's client must be a dependency of the app, since a branch without one of its own is built with that. */
+export function previewClientErrors(packageJson: PackageJson): ReadonlyArray<string> {
+  const maybeClient = Option.flatMap(packageJson.jive[ABSTRACT_KEY].preview, (preview) => preview.client);
+  const isDependency = (name: string) => Option.exists(packageJson.dependencies, (dependencies) => Record.has(dependencies, name));
+  return Option.toArray(Option.filter(maybeClient, (name) => !isDependency(name))).map(
+    (name) => `jive.${ABSTRACT_KEY}.preview.client is "${name}", which is not in dependencies: a branch without a client of its own is previewed with that one`,
+  );
+}
 
 /** The `jive` block, which transitional `jive:cicd:get-config` prints. */
 export const JivePackageConfig = PackageJsonSchema.fields.jive;

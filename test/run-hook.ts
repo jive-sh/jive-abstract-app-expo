@@ -1,4 +1,4 @@
-import { Array as Arr, Effect, Option, Order, Schema, Semaphore, pipe } from "effect";
+import { Array as Arr, Effect, Option, Order, Record, Schema, Semaphore, pipe } from "effect";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join, relative, resolve } from "node:path";
@@ -87,6 +87,8 @@ async function runAndCheck(input: HookInput, check: (run: HookRun) => void): Pro
       .replace(/\b\d+ s\b/g, "<n> s");
 
   const calls: Array<string> = [];
+  // What `eas deploy` uploaded, which the site serves from then on. A hook reads only the site's JSON files.
+  let deployed: Readonly<Record<string, string>> = {};
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
@@ -103,7 +105,13 @@ async function runAndCheck(input: HookInput, check: (run: HookRun) => void): Pro
           ? pipe(
               Arr.findFirstIndex(argv, (argument) => argument === "--export-dir"),
               Option.flatMap((flag) => Arr.get(argv, flag + 1)),
-              Option.match({ onNone: () => " uploads no export", onSome: (folder) => ` uploads ${JSON.stringify(filesUnder(join(cwd, folder)))}` }),
+              Option.match({
+                onNone: () => " uploads no export",
+                onSome: (folder) => {
+                  deployed = filesUnder(join(cwd, folder));
+                  return ` uploads ${JSON.stringify(deployed)}`;
+                },
+              }),
             )
           : "";
         calls.push(stable(`${JSON.stringify(argv)}${place} ${JSON.stringify(variables)}${uploads}`));
@@ -118,14 +126,19 @@ async function runAndCheck(input: HookInput, check: (run: HookRun) => void): Pro
         return new Response(Schema.encodeSync(CommandResult)(result));
       }
       const authorization = Option.getOrElse(Option.fromNullOr(request.headers.get("authorization")), () => "no authorization");
-      const asked = [`${request.method} ${address.searchParams.getAll("url").join()} (${authorization})`, ...(text === "" ? [] : [text])].join(" ");
+      const url = address.searchParams.getAll("url").join();
+      const asked = [`${request.method} ${url} (${authorization})`, ...(text === "" ? [] : [text])].join(" ");
       calls.push(stable(asked));
-      const { status, contentType, body } = Option.match(
-        Arr.findFirst(input.replies, ({ matching }) => asked.includes(matching)),
-        {
-          onNone: () => ({ status: 500, contentType: "text/plain", body: `the test has no answer to ${asked}` }),
-          onSome: ({ reply }) => reply,
-        },
+      const { status, contentType, body } = pipe(
+        Record.get(deployed, new URL(url).pathname.slice(1)),
+        Option.map((file): Reply => ({ status: 200, contentType: "application/json", body: file })),
+        Option.orElse(() =>
+          Option.map(
+            Arr.findFirst(input.replies, ({ matching }) => asked.includes(matching)),
+            ({ reply }) => reply,
+          ),
+        ),
+        Option.getOrElse((): Reply => ({ status: 500, contentType: "text/plain", body: `the test has no answer to ${asked}` })),
       );
       return new Response(body, { status, headers: { "content-type": contentType } });
     },

@@ -68,7 +68,24 @@ export const buildText = (id: string, status: string, artifacts: object) => JSON
 export const FINISHED_ANDROID = buildText("new-android", "FINISHED", { buildUrl: "https://expo.dev/artifacts/eas/new-android.apk" });
 export const FINISHED_IOS = buildText("old-ios", "FINISHED", { buildUrl: "https://expo.dev/artifacts/eas/old-ios.ipa" });
 
+/** An update as `eas update --json` prints it, from `getUpdateJsonInfosForUpdates` in eas-cli 25.3.0's `src/update/utils.ts`. */
+const updateText = (platform: string) =>
+  JSON.stringify({
+    id: `update-${platform}`,
+    createdAt: "2026-12-10T06:28:00.000Z",
+    group: `group-${platform}`,
+    branch: "production",
+    message: `main@${SHA}`,
+    runtimeVersion: "1.0.0",
+    platform,
+    manifestPermalink: `https://u.expo.dev/update/update-${platform}`,
+    isRollBackToEmbedded: false,
+    gitCommitHash: SHA,
+  });
+
 export const COMMANDS: HookInput["commands"] = [
+  { matching: "eas update --platform android", result: printed(`[${updateText("android")}]`) },
+  { matching: "eas update --platform ios", result: printed(`[${updateText("ios")}]`) },
   { matching: "expo config", result: printed(JSON.stringify(EXPO_CONFIG)) },
   { matching: "eas build:list --platform android", result: printed("[]") },
   { matching: "eas build:list --platform ios", result: printed(`[${FINISHED_IOS}]`) },
@@ -115,14 +132,16 @@ export const INSTALLED = {
 export const FINGERPRINT = "0123456789ABCDEF".repeat(4);
 
 /** One custom domain as Expo's API describes it, its unset parts null. */
-const customDomain = (hostname: string) => `{
+const customDomain = (hostname: string, status = "PENDING") => `{
   "id": "domain-1", "hostname": "${hostname}",
   "dnsRecord": { "dnsName": "${hostname}", "dnsType": "CNAME", "dnsContent": "my-app.expo.app", "isConfigured": true },
   "verificationRecord": { "dnsName": "_cf.${hostname}", "dnsType": "TXT", "dnsContent": "proof", "isConfigured": false },
   "dcvDelegationRecord": null,
-  "setup": { "status": "PENDING", "verificationStatus": "PENDING", "sslStatus": null, "verificationErrors": null, "sslErrors": ["waiting for DNS"] }
+  "setup": { "status": "${status}", "verificationStatus": "${status}", "sslStatus": null, "verificationErrors": null, "sslErrors": ["waiting for DNS"] }
 }`;
 export const FOUND_DOMAIN = (hostname: string) => answered(`{ "data": { "app": { "byId": { "id": "p", "workerCustomDomain": ${customDomain(hostname)} } } } }`);
+export const REFRESHED_DOMAIN = (status: string) =>
+  answered(`{ "data": { "customDomain": { "refreshCustomDomain": ${customDomain("app.example.com", status)} } } }`);
 export const NO_DOMAIN = answered('{ "data": { "app": { "byId": { "id": "p", "workerCustomDomain": null } } } }');
 
 export const REPLIES: HookInput["replies"] = [
@@ -145,10 +164,7 @@ export const REPLIES: HookInput["replies"] = [
     matching: "JiveAppExpoRegisterCustomDomain",
     reply: answered(`{ "data": { "customDomain": { "registerCustomDomain": ${customDomain("app.example.com")} } } }`),
   },
-  {
-    matching: "JiveAppExpoRefreshCustomDomain",
-    reply: answered(`{ "data": { "customDomain": { "refreshCustomDomain": ${customDomain("app.example.com")} } } }`),
-  },
+  { matching: "JiveAppExpoRefreshCustomDomain", reply: REFRESHED_DOMAIN("PENDING") },
   { matching: "JiveAppExpoDeleteCustomDomain", reply: answered('{ "data": { "customDomain": { "deleteCustomDomain": { "id": "domain-1" } } } }') },
 ];
 

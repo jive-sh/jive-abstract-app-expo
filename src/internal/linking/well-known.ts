@@ -1,4 +1,5 @@
-import { Formatter } from "effect";
+import { Effect, Formatter, Option, Schema, pipe } from "effect";
+import { decodeJsonText } from "../common/json";
 
 /**
  * The files a domain serves so iOS and Android trust it to open the app: Apple's app site association and
@@ -45,4 +46,26 @@ export function renderAssetLinks(input: { readonly packageName: string; readonly
     ],
     { space: 2 },
   )}\n`;
+}
+
+/**
+ * assetlinks.json as a site serves it. A statement about anything but an Android app names no package or certificate
+ * (https://developers.google.com/digital-asset-links/v1/statements).
+ */
+const PublishedAssetLinks = Schema.Array(
+  Schema.Struct({
+    target: Schema.Struct({
+      package_name: Schema.OptionFromOptionalKey(Schema.String),
+      sha256_cert_fingerprints: Schema.OptionFromOptionalKey(Schema.Array(Schema.String)),
+    }),
+  }),
+);
+
+/** The certificates a served assetlinks.json lists for an Android app, failing with a readable reason when it is not one. */
+export function parseCertificateFingerprints(input: { readonly text: string; readonly packageName: string }): Effect.Effect<ReadonlyArray<string>, string> {
+  return pipe(
+    decodeJsonText({ schema: PublishedAssetLinks, text: input.text, notJson: () => "it is not JSON", wrongShape: (problem) => problem }),
+    Effect.map((statements) => statements.filter(({ target }) => Option.contains(target.package_name, input.packageName))),
+    Effect.map((statements) => statements.flatMap(({ target }) => Option.getOrElse(target.sha256_cert_fingerprints, () => []))),
+  );
 }

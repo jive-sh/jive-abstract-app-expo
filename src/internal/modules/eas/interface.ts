@@ -16,6 +16,17 @@ export interface NativeBuild {
   readonly artifactUrl: Option.Option<string>;
 }
 
+/** An update as EAS published it, for one platform. */
+export interface PublishedUpdate {
+  readonly id: string;
+  /** The group it shares with the updates published with it for other platforms. */
+  readonly group: string;
+  readonly platform: string;
+  /** Only an installed app of this runtime version downloads it. */
+  readonly runtimeVersion: string;
+  readonly message: Option.Option<string>;
+}
+
 /**
  * EAS, driven through EAS CLI. Every command authenticates with `EXPO_TOKEN`
  * (https://docs.expo.dev/accounts/programmatic-access/#access-tokens-usage), which only this module reads.
@@ -47,12 +58,15 @@ export interface IEas {
    * is cancelled, or is still unfinished after two hours.
    */
   waitForBuild(input: { readonly buildId: string }): EffectGen<NativeBuild, string>;
-  /** Bundles the app with `variables` inlined and publishes it as an update on `channel`. */
+  /**
+   * Bundles the app with `variables` inlined, publishes it as an update on `channel`, and returns what EAS says it
+   * published: one update per platform, in one group.
+   */
   publishUpdate(input: {
     readonly platform: NativePlatform;
     readonly channel: string;
     readonly easEnvironment: string;
     readonly message: string;
     readonly variables: Readonly<Record<string, string>>;
-  }): EffectGen<void, string>;
+  }): EffectGen<ReadonlyArray<PublishedUpdate>, string>;
 }

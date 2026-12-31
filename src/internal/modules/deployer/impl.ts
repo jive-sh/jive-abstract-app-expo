@@ -19,6 +19,7 @@ import { ABSTRACT_KEY, PREVIEW_ENVIRONMENT, type AppExpoConfig, type NativePlatf
 import type { NativeBuild } from "../eas/interface";
 import type { AppConfig } from "../expo/interface";
 import { appExpoModules } from "../index";
+import type { AndroidSigning } from "../live-site-check/interface";
 import { AppleTeam } from "../signing-credentials/interface";
 import type { IDeployer } from "./interface";
 
@@ -31,6 +32,7 @@ export class DeployerImpl
     appExpoModules.SigningCredentials,
     appExpoModules.SiteInstallLinks,
     appExpoModules.AndroidUpgradeCheck,
+    appExpoModules.LiveSiteCheck,
     FileSystem.FileSystem,
   )
   implements IDeployer
@@ -52,6 +54,7 @@ export class DeployerImpl
     // Where EAS serves this environment, before and after the upload. EAS reports production at its expo.app URL
     // even when a custom domain is set, and that URL answers whatever the domain's DNS says.
     const servedAt = Option.isSome(config.domain) && plan.promotion._tag === "Production" ? productionExpoAppUrl(config.web.subdomain) : plan.url;
+    const installLinks = new Map<NativePlatform, InstallLink>();
 
     // Builds start first: a project's first one generates its Android keystore, whose fingerprint the web
     // export's assetlinks.json must carry from the first release on.
@@ -60,7 +63,6 @@ export class DeployerImpl
       const { runtimeVersion, owner, slug } = maybeAppConfig.value;
       if (Option.isNone(runtimeVersion)) return yield* Effect.fail("expo.runtimeVersion is not set; build should have stopped on this");
       if (Option.isNone(owner)) return yield* Effect.fail("expo.owner is not set; build should have stopped on this");
-      const installLinks = new Map<NativePlatform, InstallLink>();
       // What phones were told to install until now, read before this deploy replaces it.
       const maybePublished =
         config.native.distribution === "internal" && platforms.includes("android")
@@ -103,9 +105,10 @@ export class DeployerImpl
       }
     }
 
-    if (Option.isSome(config.domain) && platforms.length > 0 && Option.isSome(maybeAppConfig)) {
-      yield* this.writeAppSiteFiles({ config, appConfig: maybeAppConfig.value, exportDir: webExportDir(environment) });
-    }
+    const maybeAndroidSigning =
+      Option.isSome(config.domain) && platforms.length > 0 && Option.isSome(maybeAppConfig)
+        ? yield* this.writeAppSiteFiles({ config, appConfig: maybeAppConfig.value, exportDir: webExportDir(environment) })
+        : Option.none<AndroidSigning>();
 
     yield* Effect.log(`Deploying the ${environment} web app as ${plan.id}, served at ${plan.url}`);
     const deployment = yield* Eas.deployWeb({
@@ -122,10 +125,14 @@ export class DeployerImpl
     }
     yield* Effect.log(`Deployed ${deployment.identifier}; ${environment} is live at ${servedAt}`);
 
+    // Where people reach production now: at its domain only once EAS has set that up, which needs DNS records this
+    // deploy doesn't create.
+    let siteUrl = servedAt;
     if (Option.isSome(config.domain) && plan.promotion._tag === "Production" && Option.isSome(maybeAppConfig)) {
       const projectId = yield* this.projectId(maybeAppConfig.value);
       const report = describeCustomDomain(yield* this.dependencies.CustomDomains.ensure({ projectId, hostname: config.domain.value }));
       yield* report.ready ? Effect.log(report.text) : Effect.logWarning(report.text);
+      if (report.active) siteUrl = plan.url;
     }
 
     if (environment === PREVIEW_ENVIRONMENT) {
@@ -135,19 +142,33 @@ export class DeployerImpl
     if (!updatesNativeApps) return;
     const channel = nativeChannel(environment);
     for (const platform of platforms) {
-      yield* Eas.publishUpdate({ platform, channel, easEnvironment: settings.easEnvironment, message, variables: settings.variables });
-      yield* Effect.log(`${platform}: published an update to channel ${channel}`);
+      const updates = yield* Eas.publishUpdate({ platform, channel, easEnvironment: settings.easEnvironment, message, variables: settings.variables });
+      for (const update of updates) {
+        const messageText = Option.match(update.message, { onNone: () => "no message", onSome: (text) => `message "${text}"` });
+        yield* Effect.log(
+          `${update.platform}: published an update to channel ${channel}: update ${update.id}, group ${update.group}, runtime version ${update.runtimeVersion}, ${messageText}`,
+        );
+      }
     }
+
+    if (plan.promotion._tag !== "Production" || (Option.isNone(maybeAndroidSigning) && installLinks.size === 0)) return;
+    if (siteUrl !== plan.url) yield* Effect.logWarning(`EAS does not serve ${plan.url} yet, so this release is checked at ${siteUrl} instead`);
+    yield* this.dependencies.LiveSiteCheck.prove({ siteUrl, maybeAndroidSigning, installLinks });
   }
 
   /**
    * Writes the association files the custom domain must serve for each native app into the web export about
    * to be uploaded. One whose signing identity EAS does not report is left out with a warning, which says whether EAS
    * holds nothing yet (iOS before its credentials are set up, Android before its first build) or holds a keystore or
-   * credentials without the value the file needs.
+   * credentials without the value the file needs. Returns how the Android app is signed, none when it isn't built.
    */
-  private *writeAppSiteFiles(input: { readonly config: AppExpoConfig; readonly appConfig: AppConfig; readonly exportDir: string }): EffectGen<void, string> {
+  private *writeAppSiteFiles(input: {
+    readonly config: AppExpoConfig;
+    readonly appConfig: AppConfig;
+    readonly exportDir: string;
+  }): EffectGen<Option.Option<AndroidSigning>, string> {
     const { config, appConfig, exportDir } = input;
+    let maybeAndroidSigning = Option.none<AndroidSigning>();
     const credentials = this.dependencies.SigningCredentials;
     const projectId = yield* this.projectId(appConfig);
     const files: Array<{ readonly path: string; readonly content: string }> = [];
@@ -175,6 +196,7 @@ export class DeployerImpl
       if (Option.isNone(appConfig.androidPackage)) return yield* Effect.fail("expo.android.package is not set; build should have stopped on this");
       const packageName = appConfig.androidPackage.value;
       const { sha256Fingerprints, someWithoutFingerprint } = yield* credentials.androidKeystores({ projectId, packageName });
+      maybeAndroidSigning = Option.some({ packageName, sha256Fingerprints });
       const hasFingerprint = sha256Fingerprints.length > 0;
       if (hasFingerprint) files.push({ path: ASSET_LINKS_PATH, content: renderAssetLinks({ packageName, sha256Fingerprints }) });
       if (someWithoutFingerprint) {
@@ -190,6 +212,7 @@ export class DeployerImpl
     }
 
     for (const { path, content } of files) yield* this.writeExportFile({ exportDir, path, content });
+    return maybeAndroidSigning;
   }
 
   /**

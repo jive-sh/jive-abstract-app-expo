@@ -79,7 +79,7 @@ building or passing its own audit fails this package's audit.
     "dev": "jive-app-expo dev"
   },
   "dependencies": { "expo": "~58.0.19" },
-  "devDependencies": { "@types/bun": "^1.5.0", "eas-cli": "^25.3.0", "jive-abstract-app-expo": "^0.19.0", "playwright": "^1.66.1", "typescript": "~6.0.3" },
+  "devDependencies": { "@types/bun": "^1.5.0", "eas-cli": "^25.3.0", "jive-abstract-app-expo": "^0.20.0", "playwright": "^1.66.1", "typescript": "~6.0.3" },
   "jive": {
     "app-expo": {
       "web": { "subdomain": "my-app" },
@@ -204,7 +204,7 @@ An app moving from a version before 0.11.0, whose audit checked only the web exp
 | `audit` | Built on `jive-abstract-library`'s `defineAuditCommand` (supporting `--all` and `JIVE_AUDIT_FULL=1` to bypass affected-file scoping) and target-aware via `JIVE_BUILD_TARGET`. Always validates `package.json` (schema and cross-field rules), verifies `"$schema": "./package.schema.json"`, and verifies `package.schema.json` exists and matches the current generated schema (`auditPackageManifest`). When unset (local dev), runs the shared in-process library audit ([What the audit needs](#what-the-audit-needs)), checks every web export, and runs affected Playwright web E2E and Maestro native E2E suites using the single shared `AuditContext`. On `"web"`, runs the shared in-process library audit, web export check, Playwright web E2E, and Maestro E2E only for native platforms not covered by a dedicated `audits.devices` leg. On a device-audit target (e.g. `"android"`, `"ios"`, or a named device entry in `audits.devices`), skips library/web checks and runs only manifest validation plus that target's affected Maestro flows. On `"base"`, validates the manifest and verifies every web export exists. When `JIVE_CI_STEP_TIMINGS_FILE` is set, records `audit:manifest`, `audit:app-expo`, `audit:web-export-check`, `audit:e2e-web`, and `audit:e2e-native` alongside `jive-abstract-library`'s audit sub-steps. |
 | `deploy:plan` | When `JIVE_DEPLOY_ENVIRONMENT` is unset (unified `plan` mode), prints a `UnifiedDeployPlan` scheduling every environment matching the run's branch/event (`Deploy <environment>`, `runsOn`, `requiredSecrets: ["EXPO_TOKEN"]`, sequential ordering). When `JIVE_DEPLOY_ENVIRONMENT` is set (transitional legacy mode), prints `{"deploy":true,"url":…}` for that single environment. |
 | `upload-artifacts` | Nothing; the pipeline's artifact already carries `dist/`, `app.config.cjs`, and `eas.json`. |
-| `deploy` | In order: for each native platform, runs `eas build` if no build of the environment's profile exists for the runtime version; with `"distribution": "internal"`, waits for that build to finish, proves in an Android emulator that a new Android build upgrades the one `install-links.json` names today (below), and writes `install-links.json` into the export; with a domain, writes the domain's `.well-known` files into the export; runs `eas deploy` for the export and fails if EAS reports a URL other than the one `deploy:plan` printed; for production with a domain, registers it on the EAS project and reports its DNS records; last, runs `eas update` to the environment's channel for each native platform, bundling into `dist/eas-update` so the other environments' web exports survive. Previews skip the native steps. |
+| `deploy` | In order: for each native platform, runs `eas build` if no build of the environment's profile exists for the runtime version; with `"distribution": "internal"`, waits for that build to finish, proves in an Android emulator that a new Android build upgrades the one `install-links.json` names today (below), and writes `install-links.json` into the export; with a domain, writes the domain's `.well-known` files into the export; runs `eas deploy` for the export and fails if EAS reports a URL other than the one `deploy:plan` printed; for production with a domain, registers it on the EAS project and reports its DNS records; runs `eas update` to the environment's channel for each native platform, bundling into `dist/eas-update` so the other environments' web exports survive, and logs [each update it published](#the-updates-a-deploy-published); last, for production, reads the live site and fails unless it serves [this release's certificate and install links](#the-live-site-check). Previews skip the native steps. |
 | `get-config` | Transitional fallback for unmigrated apps that still define `jive.cicd`; prints the validated `jive` block as JSON and fails if `jive.cicd` is omitted. |
 
 ### Parallel device audits (`audits.devices`)
@@ -243,6 +243,17 @@ closes, and previews don't use up aliases, which EAS caps per plan (5 on Free,
 `eas.json` is generated from `package.json` on every build: one profile per environment, the profile and
 its `channel` both the environment's name in lowercase (EAS rejects capitals in channel names). Keep it out
 of git.
+
+### The updates a deploy published
+
+A deploy logs each update as EAS reports it, one line per platform, with what finds it again in EAS (`eas update:view <group>`):
+
+```text
+android: published an update to channel production: update 01a177ab-…, group 5f3c2f5e-…, runtime version 1.0.0, message "main@1a2b3c4d…"
+```
+
+The message is the branch and commit the deploy ran for. The line comes from what `eas update --json` prints, so a deploy
+fails when EAS CLI reports no update or prints something else.
 
 ### A preview with its branch's server
 
@@ -402,7 +413,8 @@ upload, because a project's first `eas build` generates its Android keystore. So
 carries the fingerprint. A file whose identity EAS doesn't report is left out with a warning that says which of two things
 is the case: EAS holds nothing for the app yet (iOS has no credentials until they are set up, and an Android keystore
 appears with the first build), or it holds a keystore without a fingerprint or credentials without a team. A keystore
-without a fingerprint beside others with one is left out of `assetlinks.json`, with a warning too.
+without a fingerprint beside others with one is left out of `assetlinks.json`, with a warning too. A production deploy of an
+Android app EAS reports no fingerprint for publishes everything, then fails in [the live site check](#the-live-site-check).
 
 ## Install links
 
@@ -422,7 +434,8 @@ the same way; `runtimeVersion` is what over-the-air updates are matched on. The 
 (`fetch("/install-links.json")`) to show a QR code or a link, and an installed app compares `runtimeVersion` with its
 own to tell that a newer build exists and fetch `artifactUrl`.
 EAS expires internal builds after 90 days, so a link older than that answers with an expired build until a version
-bump makes a new one. A store build writes no file, since it installs from the stores.
+bump makes a new one, which [the live site check](#the-live-site-check) asks for. A store build writes no file,
+since it installs from the stores.
 
 ### The upgrade check
 
@@ -472,6 +485,42 @@ itself, so it doesn't depend on `HOME`, `XDG_CONFIG_HOME` or any other Android v
 runner, added 147 s: 4 s downloading the two APKs, 45 s installing the emulator and 40 s booting it (below). The deploy
 logs the time of each download, the emulator's install and boot, and the whole check.
 
+## The live site check
+
+The last step of a production deploy reads the live site as a phone or a browser does, with no credential, and fails the
+release unless:
+
+- `/.well-known/assetlinks.json` lists every certificate EAS signs the Android app with, for an app with a domain;
+- `/install-links.json` links to the build this deploy named, for each platform with `"distribution": "internal"`;
+- that build downloads: a request for the first byte of `artifactUrl` is answered with it. This is meant to catch a release that
+  still names a build EAS has expired too. The build's page on expo.dev can't show that, because it answers 200 for a build that
+  doesn't exist.
+
+By then everything is published, so a failed check means that what people get is wrong, not that nothing shipped. The log says
+what was expected, what the site served and the address:
+
+```text
+✗ The release is published, but the live site is still wrong after 16 reads, 20s apart: https://app.example.com/.well-known/assetlinks.json should list the certificate com.example.app is signed with (SHA-256 AB:AB:…), but it lists only CD:CD:… for that app
+```
+
+- **Which address.** The domain, once EAS calls it `ACTIVE`, whatever it reports about single DNS records. Before that, as on
+  the deploy that first prints the records, the domain need not answer, so the check reads the same files at
+  `https://<subdomain>.expo.app/` and the log warns that it did. An app without a domain is read there too.
+- **Files from before.** EAS Hosting [drops its cache when a deployment is
+  promoted](https://docs.expo.dev/eas/hosting/reference/caching/#asset-caching). In case an address still answers from the
+  deployment before, the check reads 16 times over five minutes before it fails.
+- **Nothing to check.** A web-only app, a preview and any environment but production skip it. So does a store build without a
+  domain. An app that isn't built for Android has no certificate to look for, and a store build no install link.
+
+What it doesn't prove:
+
+- **That the page draws the link.** The page is a single-page app, whose HTML is the same whether it shows a link or not. The
+  check proves that the page is given the link to show; whether it shows it is for the app's own
+  [web E2E tests](#web-e2e-playwright).
+- **Which certificate the APK carries.** It compares with the certificates EAS holds for the app, which EAS Build signs with,
+  and doesn't open the APK.
+- **That Android accepts the file.** Android verifies the domain itself when the app is installed.
+
 ## Limitations and open questions
 
 - **Previews deploy the web app only.** A native preview would need a build listening on a per-pull-request
@@ -510,7 +559,10 @@ EAS:
   fake device that plays out each way an upgrade fails (a refused install, lost data, a reinstall, a crash, a wrong
   runtime, an emulator that exits before it boots), checks avdmanager and the emulator get the same AVD folder, and
   checks no build id or unsafe package name reaches the device's shell, the reading of an APK against
-  `aapt2` output recorded from @jive-sh/app's runtime 0.8.0 APK, reading the served `install-links.json` against a fake HTTP client, the custom domain
+  `aapt2` output recorded from @jive-sh/app's runtime 0.8.0 APK, reading the served `install-links.json` against a fake
+  HTTP client, the live site check against a fake site that serves each wrong answer (a missing or broken file, another
+  certificate, another build's link, an APK that doesn't download, no answer at all) or the files of the deployment before,
+  `eas update`'s output written from eas-cli 25.3.0's source, the custom domain
   and credentials modules against a fake Expo API answering in the shapes of eas-cli 25.3.0's generated GraphQL
   types, web and native E2E discovery conventions, Maestro YAML `runFlow`/`runScript` dependency graph and incremental
   selection, platform-aware Expo bundle reachability (`.web.*`, `.android.*`, `.ios.*`, `.native.*`, deleted overrides,
@@ -557,7 +609,8 @@ real upgrade from one runtime's APK to the next. What has been run so far:
   check took 147 s: the APK downloads 3 s and 1 s, the emulator's install 45 s and its boot 40 s. The deploy then named
   b253652f in `install-links.json`.
 
-Also untested live: the custom domain mutations' real responses
+Also untested live: the live site check and the reading of `eas update`'s output (both new in 0.20.0), what expo.dev answers for
+the APK of an expired build (it answers 400 for one that doesn't exist), the custom domain mutations' real responses
 and their refusal on a free plan, whether a Developer-role token may register a domain and read credentials,
 the format EAS stores fingerprints in (normalized to `AA:BB:…` either way), and whether EAS Build turns on
 the Associated Domains capability on the Apple App ID from the entitlement in a pipeline that is not signed

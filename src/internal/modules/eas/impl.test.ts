@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, test as buntest } from "bun:test";
-import { Array as Arr, Effect, Fiber, FileSystem, Layer, Option, Schema, pipe } from "effect";
+import { Array as Arr, Effect, Fiber, FileSystem, Formatter, Layer, Option, Schema, Struct, pipe } from "effect";
 import { TestClock } from "effect/testing";
 import { effunct, type EffectGen } from "effective-modules";
 import { join } from "node:path";
@@ -205,32 +205,81 @@ describe("waitForBuild", () => {
   });
 });
 
-test("an update bundles into its own folder, so it cannot delete the web exports", function* () {
-  const { calls } = yield* withEas([ok("[]")], function* () {
-    yield* (yield* appExpoModules.Eas).publishUpdate({
+describe("publishUpdate", () => {
+  const publish = function* () {
+    return yield* (yield* appExpoModules.Eas).publishUpdate({
       platform: "android",
       channel: "staging",
       easEnvironment: "preview",
       message: "main@abc",
       variables: { EXPO_PUBLIC_ENVIRONMENT_LABEL: "Staging" },
     });
+  };
+  /**
+   * An update with every field eas-cli 25.3.0 prints (`getUpdateJsonInfosForUpdates` in `src/update/utils.ts`). Written from
+   * that source, not recorded.
+   */
+  const ANDROID = {
+    id: "01a177ab-1111-7eca-9f39-9d06c85d3445",
+    createdAt: "2026-10-26T10:07:20.000Z",
+    group: "5f3c2f5e-7a53-4f0e-9d55-0c9c4f6f6a01",
+    branch: "staging",
+    message: "main@abc",
+    runtimeVersion: "1.0.0",
+    platform: "android",
+    manifestPermalink: "https://u.expo.dev/update/01a177ab-1111-7eca-9f39-9d06c85d3445",
+    isRollBackToEmbedded: false,
+    gitCommitHash: "1a2b3c4d5e6f708192a3b4c5d6e7f80912345678",
+  };
+  /** As its printer writes them: indented by two spaces, with a line break after. */
+  const updates = (...printed: ReadonlyArray<object>) => ok(`${Formatter.formatJson(printed, { space: 2 })}\n`);
+
+  test("bundles into its own folder, so it cannot delete the web exports", function* () {
+    const { calls } = yield* withEas([updates(ANDROID)], publish);
+    expect(argsOf(calls)).toEqual([
+      [
+        "update",
+        "--platform",
+        "android",
+        "--channel",
+        "staging",
+        "--environment",
+        "preview",
+        "--message",
+        "main@abc",
+        "--input-dir",
+        UPDATE_EXPORT_DIR,
+        "--json",
+        "--non-interactive",
+      ],
+    ]);
+    expect(calls.map(({ env }) => env)).toEqual([{ EXPO_PUBLIC_ENVIRONMENT_LABEL: "Staging" }]);
   });
-  expect(argsOf(calls)).toEqual([
-    [
-      "update",
-      "--platform",
-      "android",
-      "--channel",
-      "staging",
-      "--environment",
-      "preview",
-      "--message",
-      "main@abc",
-      "--input-dir",
-      UPDATE_EXPORT_DIR,
-      "--json",
-      "--non-interactive",
-    ],
-  ]);
-  expect(calls.map(({ env }) => env)).toEqual([{ EXPO_PUBLIC_ENVIRONMENT_LABEL: "Staging" }]);
+
+  test("returns each update EAS published, with its group, platform, runtime version and message", function* () {
+    const ios = { ...ANDROID, id: "01a177ab-2222-7eca-9f39-9d06c85d3445", platform: "ios" };
+    const { group, runtimeVersion } = ANDROID;
+    expect((yield* withEas([updates(ANDROID, ios)], publish)).value).toEqual([
+      { id: ANDROID.id, group, platform: "android", runtimeVersion, message: Option.some("main@abc") },
+      { id: ios.id, group, platform: "ios", runtimeVersion, message: Option.some("main@abc") },
+    ]);
+  });
+
+  test("an update without a message, whose field EAS CLI leaves out, has none", function* () {
+    const { value } = yield* withEas([updates(Struct.omit(ANDROID, ["message"]))], publish);
+    expect(value.map(({ message }) => message)).toEqual([Option.none()]);
+  });
+
+  test("fails, with what EAS CLI said, when it published nothing or printed something else", function* () {
+    const failures = [
+      { answer: { exitCode: 1, stdout: "", stderr: "Failed to publish updates\n" }, reason: "exited with code 1:\nFailed to publish updates" },
+      { answer: updates(), reason: "eas update reported no update" },
+      { answer: ok("Published!\n"), reason: "eas update printed something other than JSON" },
+      { answer: ok(""), reason: "eas update printed something other than JSON" },
+      { answer: updates(Struct.omit(ANDROID, ["group"])), reason: 'eas update printed JSON of an unexpected shape:\nMissing key\n  at [0]["group"]' },
+    ];
+    for (const { answer, reason } of failures) {
+      expect(failureOf(yield* Effect.result(withEas([answer], publish)))).toContain(reason);
+    }
+  });
 });

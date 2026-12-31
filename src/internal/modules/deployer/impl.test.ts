@@ -11,10 +11,11 @@ import { AndroidUpgradeCheckImpl } from "../android-upgrade-check/impl";
 import { CustomDomainsImpl } from "../custom-domains/impl";
 import { CustomDomainChange, type CustomDomain, type CustomDomainChange as Change } from "../custom-domains/interface";
 import { EasImpl } from "../eas/impl";
-import type { NativeBuild, WebDeployment } from "../eas/interface";
+import type { NativeBuild, PublishedUpdate, WebDeployment } from "../eas/interface";
 import { ExpoImpl } from "../expo/impl";
 import type { AppConfig } from "../expo/interface";
 import { AppExpoModules, appExpoModules } from "../index";
+import { LiveSiteCheckImpl } from "../live-site-check/impl";
 import { PackageImpl } from "../package/impl";
 import { SigningCredentialsImpl } from "../signing-credentials/impl";
 import { AppleTeam, type AndroidKeystores } from "../signing-credentials/interface";
@@ -76,6 +77,10 @@ interface Scenario {
   readonly maybeUpgradeRefusal: Option.Option<string>;
   /** Builds whose APK EAS can no longer give (expired, or never finished). */
   readonly buildsEasCannotGive: ReadonlyArray<string>;
+  /** The custom domain as EAS describes it once the deploy has registered it. */
+  readonly domain: CustomDomain;
+  /** What the live site serves wrong after the deploy, when it does. */
+  readonly maybeLiveSiteProblem: Option.Option<string>;
 }
 
 /** A commit's deploy to production of an app whose first Android build this is, which nothing refuses. */
@@ -90,6 +95,8 @@ const PRODUCTION: Scenario = {
   maybePublished: Option.none(),
   maybeUpgradeRefusal: Option.none(),
   buildsEasCannotGive: [],
+  domain: registeredDomain,
+  maybeLiveSiteProblem: Option.none(),
 };
 const STAGING: Scenario = { ...PRODUCTION, environment: "Staging", servedUrl: "https://my-app--staging.expo.app" };
 const PREVIEW: Scenario = { ...PRODUCTION, environment: "Preview", context: pullRequest, servedUrl: "https://my-app--pr-42-1a2b3c4d.expo.app" };
@@ -123,8 +130,9 @@ function deploying(scenario: Scenario) {
       if (scenario.buildsEasCannotGive.includes(request.buildId)) return yield* Effect.fail(`build ${request.buildId} ended EXPIRED`);
       return { id: request.buildId, status: "FINISHED", artifactUrl: Option.some(`https://expo.dev/artifacts/eas/${request.buildId}.apk`) };
     },
-    *publishUpdate(request): EffectGen<void, string> {
+    *publishUpdate(request): EffectGen<ReadonlyArray<PublishedUpdate>, string> {
       record("publishUpdate", request);
+      return [{ id: "update", group: "group", platform: request.platform, runtimeVersion: "1.0.0", message: Option.some(request.message) }];
     },
   });
   const credentials = SigningCredentialsImpl.mockLayer({
@@ -140,7 +148,7 @@ function deploying(scenario: Scenario) {
   const customDomains = CustomDomainsImpl.mockLayer({
     *ensure(request): EffectGen<{ readonly change: Change; readonly domain: CustomDomain }, string> {
       record("ensureCustomDomain", request);
-      return { change: CustomDomainChange.Registered(), domain: registeredDomain };
+      return { change: CustomDomainChange.Registered(), domain: scenario.domain };
     },
   });
   const fileSystem = FileSystem.layerNoop({
@@ -157,6 +165,12 @@ function deploying(scenario: Scenario) {
     *prove(request): EffectGen<void, string> {
       record("proveAndroidUpgrade", request);
       if (Option.isSome(scenario.maybeUpgradeRefusal)) return yield* Effect.fail(scenario.maybeUpgradeRefusal.value);
+    },
+  });
+  const liveSiteCheck = LiveSiteCheckImpl.mockLayer({
+    *prove(request): EffectGen<void, string> {
+      record("checkLiveSite", request);
+      if (Option.isSome(scenario.maybeLiveSiteProblem)) return yield* Effect.fail(scenario.maybeLiveSiteProblem.value);
     },
   });
   const pkg = PackageImpl.mockLayer({
@@ -177,7 +191,10 @@ function deploying(scenario: Scenario) {
     ),
     Effect.map((result) => ({ result, calls })),
     Effect.provide(
-      pipe(DeployerImpl.Layer, Layer.provide(Layer.mergeAll(eas, credentials, customDomains, siteInstallLinks, upgradeCheck, fileSystem, pkg, expo))),
+      pipe(
+        DeployerImpl.Layer,
+        Layer.provide(Layer.mergeAll(eas, credentials, customDomains, siteInstallLinks, upgradeCheck, liveSiteCheck, fileSystem, pkg, expo)),
+      ),
     ),
   );
 }
@@ -236,7 +253,7 @@ describe("deploy", () => {
 
   test("a build already made for the runtime version is reused, and only an update is published", function* () {
     const calls = yield* deploy({ ...PRODUCTION, maybeExistingBuild: Option.some(OLD_BUILD) });
-    expect(methods(calls)).toEqual(["readInstallLinks", "findBuild", "writeFile", "deployWeb", "publishUpdate"]);
+    expect(methods(calls)).toEqual(["readInstallLinks", "findBuild", "writeFile", "deployWeb", "publishUpdate", "checkLiveSite"]);
     expect(inputsOf(calls, "writeFile")).toEqual([
       {
         path: "dist/web/Production/install-links.json",
@@ -283,7 +300,7 @@ describe("deploy", () => {
 describe("deploy of a new Android build", () => {
   const publishedBuild = (buildId: string, maybeArtifactUrl: Option.Option<string>): Option.Option<PublishedInstallLinks> =>
     Option.some({
-      android: Option.some({ buildId, runtimeVersion: Option.some("0.9.0"), artifactUrl: maybeArtifactUrl }),
+      android: Option.some({ buildId, url: Option.none(), runtimeVersion: Option.some("0.9.0"), artifactUrl: maybeArtifactUrl }),
       ios: Option.none(),
     });
   const INSTALLED_APK = "https://expo.dev/artifacts/eas/installed-build.apk";
@@ -306,6 +323,7 @@ describe("deploy of a new Android build", () => {
       "writeFile",
       "deployWeb",
       "publishUpdate",
+      "checkLiveSite",
     ]);
     expect(inputsOf(calls, "readInstallLinks")).toEqual([{ siteUrl: "https://my-app.expo.app/" }]);
     expect(inputsOf(calls, "proveAndroidUpgrade")).toEqual([PROOF]);
@@ -327,7 +345,7 @@ describe("deploy of a new Android build", () => {
       maybeExistingBuild: Option.some(OLD_BUILD),
       maybePublished: publishedBuild("old-build", OLD_BUILD.artifactUrl),
     });
-    expect(methods(calls)).toEqual(["readInstallLinks", "findBuild", "writeFile", "deployWeb", "publishUpdate"]);
+    expect(methods(calls)).toEqual(["readInstallLinks", "findBuild", "writeFile", "deployWeb", "publishUpdate", "checkLiveSite"]);
   });
 
   test("the first build, with no install-links.json served yet, has nothing to upgrade", function* () {
@@ -346,6 +364,7 @@ describe("deploy of a new Android build", () => {
       "writeFile",
       "deployWeb",
       "publishUpdate",
+      "checkLiveSite",
     ]);
     expect(inputsOf(calls, "waitForBuild")).toEqual([{ buildId: "new-build" }, { buildId: "installed-build" }]);
     expect(inputsOf(calls, "proveAndroidUpgrade")).toEqual([PROOF]);
@@ -381,6 +400,7 @@ describe("deploy with a custom domain", () => {
       "deployWeb",
       "ensureCustomDomain",
       "publishUpdate",
+      "checkLiveSite",
     ]);
     expect(inputsOf(calls, "androidKeystores")).toEqual([{ projectId: PROJECT_ID, packageName: "sh.jive.myapp" }]);
     expect(inputsOf(calls, "writeFile")).toEqual([
@@ -422,7 +442,7 @@ describe("deploy with a custom domain", () => {
     expect(methods(yield* deploy({ ...PREVIEW, app: withDomain("android") }))).toEqual(["androidKeystores", "writeFile", "deployWeb"]);
   });
 
-  test("a file whose signing identity EAS does not hold yet is left out, and the deploy carries on", function* () {
+  test("a file whose signing identity EAS does not hold yet is left out, and everything is still published", function* () {
     const calls = yield* deploy({
       ...PRODUCTION,
       app: withDomain("android", "ios"),
@@ -431,6 +451,7 @@ describe("deploy with a custom domain", () => {
     });
     expect(inputsOf(calls, "writeFile")).toEqual([{ path: "dist/web/Production/install-links.json", content: expect.anything() }]);
     expect(methods(calls)).toContain("ensureCustomDomain");
+    expect(methods(calls)).toContain("publishUpdate");
   });
 
   test("a web-only app registers the domain without reading any signing credentials", function* () {
@@ -439,7 +460,61 @@ describe("deploy with a custom domain", () => {
 
   test("with domain null, nothing reads credentials, writes association files or touches the domain", function* () {
     const calls = yield* deploy(PRODUCTION);
-    expect(methods(calls)).toEqual(["readInstallLinks", "findBuild", "startBuild", "waitForBuild", "writeFile", "deployWeb", "publishUpdate"]);
+    expect(methods(calls)).toEqual(["readInstallLinks", "findBuild", "startBuild", "waitForBuild", "writeFile", "deployWeb", "publishUpdate", "checkLiveSite"]);
     expect(inputsOf(calls, "writeFile")).toEqual([INSTALL_LINKS_WRITTEN]);
+  });
+});
+
+describe("the check of the live site", () => {
+  const maybeSigning = Option.some({ packageName: "sh.jive.myapp", sha256Fingerprints: [FINGERPRINT] });
+  const LINKS = new Map(Object.entries(NEW_BUILD_LINKS));
+  /** As EAS describes jive.sh, which it serves while it reports a record missing. */
+  const ACTIVE_DOMAIN: CustomDomain = {
+    ...registeredDomain,
+    setup: Option.some({ status: "ACTIVE", verificationStatus: Option.some("ACTIVE"), sslStatus: Option.some("ACTIVE"), errors: [] }),
+  };
+  const checksOf = (scenario: Scenario) => Effect.map(deploy(scenario), (calls) => inputsOf(calls, "checkLiveSite"));
+
+  test("reads the domain once EAS serves production there, even with a DNS record EAS reports missing", function* () {
+    expect(yield* checksOf({ ...PRODUCTION, app: withDomain("android"), domain: ACTIVE_DOMAIN })).toEqual([
+      { siteUrl: "https://app.example.com/", maybeAndroidSigning: maybeSigning, installLinks: LINKS },
+    ]);
+  });
+
+  test("reads the expo.app URL while the domain isn't set up, as on the deploy that first prints its DNS records", function* () {
+    for (const maybeSetup of [registeredDomain.setup, Option.none()]) {
+      expect(yield* checksOf({ ...PRODUCTION, app: withDomain("android"), domain: { ...registeredDomain, setup: maybeSetup } })).toEqual([
+        { siteUrl: "https://my-app.expo.app/", maybeAndroidSigning: maybeSigning, installLinks: LINKS },
+      ]);
+    }
+  });
+
+  test("without a domain, has no certificate to check but still checks the install link", function* () {
+    expect(yield* checksOf(PRODUCTION)).toEqual([{ siteUrl: "https://my-app.expo.app/", maybeAndroidSigning: Option.none(), installLinks: LINKS }]);
+  });
+
+  test("a store build on a domain has a certificate to check and no install link", function* () {
+    const app: AppExpoConfig = { ...withDomain("android"), native: { platforms: ["android"], distribution: "store" } };
+    expect(yield* checksOf({ ...PRODUCTION, app, domain: ACTIVE_DOMAIN })).toEqual([
+      { siteUrl: "https://app.example.com/", maybeAndroidSigning: maybeSigning, installLinks: new Map<string, unknown>() },
+    ]);
+  });
+
+  test("an Android app EAS reports no certificate for is still checked, so the release fails", function* () {
+    const keystores: AndroidKeystores = { sha256Fingerprints: [], someWithoutFingerprint: true };
+    expect(yield* checksOf({ ...PRODUCTION, app: withDomain("android"), keystores, domain: ACTIVE_DOMAIN })).toEqual([
+      { siteUrl: "https://app.example.com/", maybeAndroidSigning: Option.some({ packageName: "sh.jive.myapp", sha256Fingerprints: [] }), installLinks: LINKS },
+    ]);
+  });
+
+  test("runs for production alone, and only for an app with a certificate or an install link", function* () {
+    for (const scenario of [STAGING, PREVIEW]) expect(yield* checksOf({ ...scenario, app: withDomain("android") })).toEqual([]);
+    for (const app of [EXAMPLE_CONFIG, withDomain(), STORE_APP]) expect(yield* checksOf({ ...PRODUCTION, app })).toEqual([]);
+  });
+
+  test("a live site that is wrong fails the release, once everything is published", function* () {
+    const { result, calls } = yield* deploying({ ...PRODUCTION, maybeLiveSiteProblem: Option.some("no install link") });
+    expect(failureOf(result)).toBe("no install link");
+    expect(methods(calls).slice(-2)).toEqual(["publishUpdate", "checkLiveSite"]);
   });
 });

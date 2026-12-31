@@ -4,9 +4,10 @@ import { HttpClient, HttpClientResponse } from "effect/http";
 import { effunct } from "effective-modules";
 import { effectTests, failureOf } from "../../common/test-support.test";
 import { appExpoModules } from "../index";
+import { SiteFilesImpl } from "../site-files/impl";
 import { SiteInstallLinksImpl } from "./impl";
 
-/** SiteInstallLinksImpl against a fake HTTP client; no request leaves the process. */
+/** SiteInstallLinksImpl and the SiteFilesImpl it reads with against a fake HTTP client; no request leaves the process. */
 
 const test = effectTests(buntest);
 
@@ -30,7 +31,7 @@ function readWith(answer: { readonly status: number; readonly body: string; read
       })(),
     ),
     Effect.map((result) => ({ result, requested })),
-    Effect.provide(pipe(SiteInstallLinksImpl.Layer, Layer.provide(Layer.succeed(HttpClient.HttpClient, client)))),
+    Effect.provide(pipe(SiteInstallLinksImpl.Layer, Layer.provide(SiteFilesImpl.Layer), Layer.provide(Layer.succeed(HttpClient.HttpClient, client)))),
   );
 }
 
@@ -52,6 +53,7 @@ describe("read", () => {
         Option.some({
           android: Option.some({
             buildId: "0b2b654f",
+            url: Option.some("https://expo.dev/accounts/jive-sh/projects/jive-sh/builds/0b2b654f"),
             runtimeVersion: Option.some("0.8.0"),
             artifactUrl: Option.some("https://expo.dev/artifacts/eas/0b2b654f.apk"),
           }),
@@ -70,7 +72,7 @@ describe("read", () => {
     expect(result).toEqual(
       Result.succeed(
         Option.some({
-          android: Option.some({ buildId: "b", runtimeVersion: Option.none(), artifactUrl: Option.none() }),
+          android: Option.some({ buildId: "b", url: Option.some("u"), runtimeVersion: Option.none(), artifactUrl: Option.none() }),
           ios: Option.none(),
         }),
       ),

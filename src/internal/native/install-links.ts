@@ -39,6 +39,8 @@ export function renderInstallLinks(links: InstallLinks): string {
  */
 const PublishedLink = Schema.Struct({
   buildId: Schema.NonEmptyString,
+  /** What the page links to. */
+  url: Schema.OptionFromOptionalKey(Schema.NonEmptyString),
   runtimeVersion: Schema.OptionFromOptionalKey(Schema.NonEmptyString),
   artifactUrl: Schema.OptionFromOptionalKey(Schema.NonEmptyString),
 });

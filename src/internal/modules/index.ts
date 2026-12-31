@@ -6,11 +6,13 @@ import type { IE2eSelection } from "./e2e-selection/interface";
 import type { IEas } from "./eas/interface";
 import type { IExpo } from "./expo/interface";
 import type { IExpoApi } from "./expo-api/interface";
+import type { ILiveSiteCheck } from "./live-site-check/interface";
 import type { IMaestro } from "./maestro/interface";
 import type { IPackage } from "./package/interface";
 import type { IPreviewClients } from "./preview-clients/interface";
 import type { IProcess } from "./process/interface";
 import type { ISigningCredentials } from "./signing-credentials/interface";
+import type { ISiteFiles } from "./site-files/interface";
 import type { ISiteInstallLinks } from "./site-install-links/interface";
 import type { IWebE2e } from "./web-e2e/interface";
 
@@ -23,8 +25,10 @@ export enum AppExpoModules {
   ExpoApi = "ExpoApi",
   CustomDomains = "CustomDomains",
   SigningCredentials = "SigningCredentials",
+  SiteFiles = "SiteFiles",
   SiteInstallLinks = "SiteInstallLinks",
   AndroidUpgradeCheck = "AndroidUpgradeCheck",
+  LiveSiteCheck = "LiveSiteCheck",
   E2eSelection = "E2eSelection",
   WebE2e = "WebE2e",
   Maestro = "Maestro",
@@ -42,8 +46,10 @@ export const appExpoModules = interfaces<
     ExpoApi: IExpoApi;
     CustomDomains: ICustomDomains;
     SigningCredentials: ISigningCredentials;
+    SiteFiles: ISiteFiles;
     SiteInstallLinks: ISiteInstallLinks;
     AndroidUpgradeCheck: IAndroidUpgradeCheck;
+    LiveSiteCheck: ILiveSiteCheck;
     E2eSelection: IE2eSelection;
     WebE2e: IWebE2e;
     Maestro: IMaestro;

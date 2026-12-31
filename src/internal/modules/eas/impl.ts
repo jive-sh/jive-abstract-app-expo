@@ -7,7 +7,7 @@ import { decodeJsonText } from "../../common/json";
 import type { NativePlatform } from "../../public/manifest";
 import { appExpoModules } from "../index";
 import type { ProcessResult } from "../process/interface";
-import type { IEas, NativeBuild, WebDeployment } from "./interface";
+import type { IEas, NativeBuild, PublishedUpdate, WebDeployment } from "./interface";
 
 const EAS_JSON_FILE = "eas.json";
 
@@ -50,6 +50,21 @@ const nativeBuildOf = (build: typeof Build.Type): NativeBuild => ({
     Option.flatMap(({ buildUrl }) => Option.flatten(buildUrl)),
   ),
 });
+
+/**
+ * The updates `eas update --json` prints, one per platform: `getUpdateJsonInfosForUpdates` in eas-cli 25.3.0's
+ * `packages/eas-cli/src/update/utils.ts`. Its printer (`src/utils/json.ts`) leaves out a field that is null, which of these
+ * only `message` can be (`Update` in `src/graphql/generated.ts`).
+ */
+const Updates = Schema.Array(
+  Schema.Struct({
+    id: Schema.NonEmptyString,
+    group: Schema.NonEmptyString,
+    platform: Schema.NonEmptyString,
+    runtimeVersion: Schema.NonEmptyString,
+    message: absentOrNull(Schema.String),
+  }),
+);
 
 /** How often, and for how long, a deploy checks on a build it waits for. EAS builds usually take 10 to 30 minutes. */
 const BUILD_POLL_INTERVAL = "30 seconds";
@@ -203,25 +218,31 @@ export class EasImpl extends implementing(appExpoModules.Eas).uses(appExpoModule
     readonly easEnvironment: string;
     readonly message: string;
     readonly variables: Readonly<Record<string, string>>;
-  }): EffectGen<void, string> {
-    yield* this.eas(
-      [
-        "update",
-        "--platform",
-        input.platform,
-        "--channel",
-        input.channel,
-        "--environment",
-        input.easEnvironment,
-        "--message",
-        input.message,
-        "--input-dir",
-        UPDATE_EXPORT_DIR,
-        "--json",
-        "--non-interactive",
-      ],
-      input.variables,
+  }): EffectGen<ReadonlyArray<PublishedUpdate>, string> {
+    const updates = yield* decodeJson(
+      Updates,
+      "eas update",
+      yield* this.eas(
+        [
+          "update",
+          "--platform",
+          input.platform,
+          "--channel",
+          input.channel,
+          "--environment",
+          input.easEnvironment,
+          "--message",
+          input.message,
+          "--input-dir",
+          UPDATE_EXPORT_DIR,
+          "--json",
+          "--non-interactive",
+        ],
+        input.variables,
+      ),
     );
+    if (updates.length === 0) return yield* Effect.fail("eas update reported no update");
+    return updates.map((update) => ({ ...update, message: Option.flatten(update.message) }));
   }
 
   /** Runs the package's own EAS CLI (the `eas-cli` peer dependency) and returns its stdout. */

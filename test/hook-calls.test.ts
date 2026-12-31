@@ -10,6 +10,7 @@ import {
   FOUND_DOMAIN,
   NATIVE_APP,
   PRODUCTION_DEPLOY,
+  REFRESHED_DOMAIN,
   SHA,
   TOOLS,
   answered,
@@ -247,6 +248,18 @@ const updated = (platform: string, channel: string, easEnvironment: string, labe
   );
 const UPDATES = [updated("android", "production", "production", "Production"), updated("ios", "production", "production", "Production")];
 
+/** The end of a production deploy: the live site must serve the certificate and links it published, and the builds must download. */
+const readLiveSite = (siteUrl: string) => [
+  `GET ${siteUrl}.well-known/assetlinks.json (no authorization)`,
+  `GET ${siteUrl}install-links.json (no authorization)`,
+  "GET https://expo.dev/artifacts/eas/new-android.apk (no authorization)",
+  "GET https://expo.dev/artifacts/eas/old-ios.ipa (no authorization)",
+];
+const LIVE_SITE = readLiveSite("https://my-app.expo.app/");
+/** Why a release fails when nothing says which certificate its APK is signed with. */
+const NO_CERTIFICATE =
+  "✗ The release is published, but EAS reports no signing certificate for com.example.app, so https://my-app.expo.app/.well-known/assetlinks.json can't list the one its APK is signed with, and the domain's links will not open the app\n";
+
 /** A deploy that names the Android build phones already have: an update only. */
 const SAME_BUILD: HookInput = withReply(
   withCommand(PRODUCTION_DEPLOY, "build:list --platform android", printed(`[${FINISHED_ANDROID}]`)),
@@ -264,6 +277,7 @@ const SAME_BUILD_CALLS = [
   FIND_DOMAIN,
   REGISTER_DOMAIN,
   ...UPDATES,
+  ...LIVE_SITE,
 ];
 
 const PREVIEW_DEPLOY: HookInput = {
@@ -276,7 +290,7 @@ const DEPLOY_WEB_ONLY = uploading(deployed("Production", "production", "producti
 
 describe("deploy", () => {
   test.concurrent(
-    "proves a new Android build, uploads the web app with its files, registers the domain, then updates",
+    "proves a new Android build, uploads the web app with its files, registers the domain, updates, then checks the live site",
     () =>
       withHookRun(PRODUCTION_DEPLOY, (run) => {
         expect(run.calls.filter((call) => call === EMULATOR)).toEqual([EMULATOR]);
@@ -298,6 +312,7 @@ describe("deploy", () => {
           FIND_DOMAIN,
           REGISTER_DOMAIN,
           ...UPDATES,
+          ...LIVE_SITE,
         ]);
         expect(run.stdout).toBe("");
         expect(run.stderr).toBe(
@@ -325,8 +340,11 @@ describe("deploy", () => {
             "    [missing] TXT   _cf.app.example.com -> proof  (ownership verification)",
             "  EAS reports: waiting for DNS",
             "  https://app.example.com/ serves production once every record is found and the status is ACTIVE; the next deploy checks again.",
-            "android: published an update to channel production",
-            "ios: published an update to channel production",
+            `android: published an update to channel production: update update-android, group group-android, runtime version 1.0.0, message "${MESSAGE}"`,
+            `ios: published an update to channel production: update update-ios, group group-ios, runtime version 1.0.0, message "${MESSAGE}"`,
+            "EAS does not serve https://app.example.com/ yet, so this release is checked at https://my-app.expo.app/ instead",
+            "Reading https://my-app.expo.app/ to check that it serves this release",
+            "https://my-app.expo.app/ serves this release: .well-known/assetlinks.json lists the certificate of com.example.app; install-links.json links to android build new-android, which downloads; install-links.json links to ios build old-ios, which downloads",
           ),
         );
         expect(run.exitCode).toBe(0);
@@ -356,6 +374,27 @@ describe("deploy", () => {
   );
 
   test.concurrent(
+    "checks the live site at the domain once EAS serves it, even while EAS reports one of its DNS records missing",
+    () =>
+      withHookRun(
+        withReply(
+          withReply(SAME_BUILD, "JiveAppExpoFindCustomDomain", FOUND_DOMAIN("app.example.com")),
+          "JiveAppExpoRefreshCustomDomain",
+          REFRESHED_DOMAIN("ACTIVE"),
+        ),
+        (run) => {
+          const atDomain = readLiveSite("https://app.example.com/");
+          expect(run.calls.slice(-atDomain.length)).toEqual(atDomain);
+          expect(run.stderr).toContain("[missing] TXT   _cf.app.example.com -> proof  (ownership verification)\n");
+          expect(run.stderr).toContain("Reading https://app.example.com/ to check that it serves this release\n");
+          expect(run.stderr).not.toContain("EAS does not serve");
+          expect(run.exitCode).toBe(0);
+        },
+      ),
+    TIMEOUT_MS,
+  );
+
+  test.concurrent(
     "removes another registered domain before registering the app's",
     () =>
       withHookRun(withReply(SAME_BUILD, "JiveAppExpoFindCustomDomain", FOUND_DOMAIN("old.example.com")), (run) => {
@@ -380,7 +419,7 @@ describe("deploy", () => {
   );
 
   test.concurrent(
-    "leaves out the association files of apps EAS holds no signing identity for, and says so",
+    "leaves out the association files of apps EAS holds no signing identity for, says so, and fails once all is published",
     () =>
       withHookRun(
         withReply(
@@ -398,7 +437,9 @@ describe("deploy", () => {
           ]);
           expect(run.stderr).toContain("ios: EAS holds no credentials for com.example.app yet, so this export has no .well-known/apple-app-site-association");
           expect(run.stderr).toContain("android: EAS holds no keystore for com.example.app yet, so this export has no .well-known/assetlinks.json");
-          expect(run.exitCode).toBe(0);
+          expect(run.calls.slice(-UPDATES.length)).toEqual(UPDATES);
+          expect(run.stderr).toEndWith(NO_CERTIFICATE);
+          expect(run.exitCode).toBe(1);
         },
       ),
     TIMEOUT_MS,
@@ -409,17 +450,19 @@ describe("deploy", () => {
       name: "a keystore without a fingerprint",
       keystores: '{ "androidKeystore": { "sha256CertificateFingerprint": null } }',
       written: false,
+      exitCode: 1,
       log: "android: EAS holds a keystore for com.example.app but reports no SHA-256 fingerprint for it, so this export has no .well-known/assetlinks.json and App Links will not open an app signed with that keystore\n",
     },
     {
       name: "a keystore without a fingerprint beside one with",
       keystores: `{ "androidKeystore": { "sha256CertificateFingerprint": null } }, { "androidKeystore": { "sha256CertificateFingerprint": "${FINGERPRINT}" } }`,
       written: true,
+      exitCode: 0,
       log: "android: EAS holds a keystore for com.example.app but reports no SHA-256 fingerprint for it, so .well-known/assetlinks.json leaves it out and App Links will not open an app signed with that keystore\n",
     },
   ])(
     "tells $name from no keystore",
-    ({ keystores, written, log }) =>
+    ({ keystores, written, exitCode, log }) =>
       withHookRun(
         withReply(
           SAME_BUILD,
@@ -430,7 +473,8 @@ describe("deploy", () => {
           expect(Record.has(run.files, "dist/web/Production/.well-known/assetlinks.json")).toBe(written);
           expect(run.stderr).toContain(log);
           expect(run.stderr).not.toContain("EAS holds no keystore");
-          expect(run.exitCode).toBe(0);
+          expect(run.stderr.includes(NO_CERTIFICATE)).toBe(!written);
+          expect(run.exitCode).toBe(exitCode);
         },
       ),
     TIMEOUT_MS,

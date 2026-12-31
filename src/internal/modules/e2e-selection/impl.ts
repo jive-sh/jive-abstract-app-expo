@@ -7,7 +7,6 @@ import { decodeJsonText } from "../../common/json";
 import { discoverMaestroFlows, discoverWebE2eFiles, isMaestroYamlFile } from "../../e2e/conventions";
 import { selectMaestroFlowsAffectedBy } from "../../e2e/maestro-graph";
 import { assessAppBundleImpact } from "../../e2e/platform-impact";
-import type { NativePlatform } from "../../public/manifest";
 import { appExpoModules } from "../index";
 import { E2eSuiteSelection, type E2ePlan, type E2eSelectionInput, type IE2eSelection, type PlatformMaestroPlan } from "./interface";
 

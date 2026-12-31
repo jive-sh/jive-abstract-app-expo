@@ -130,10 +130,6 @@ export function computeExpoBuildPlan(input: {
   return {
     tasks: [webTask, ...deviceTasks],
     ordering: "parallel",
-    assemble: {
-      runsOn: fallbackRunner,
-      requiredSecrets: [],
-    },
   };
 }
 

@@ -6,7 +6,7 @@ import { ABSTRACT_KEY } from "../../public/manifest";
 
 export const buildPlan = makeBuildPlanCommand(
   "build-plan",
-  "print the CI/CD build plan (primary web target, any configured device-audit targets, and assemble runner) as JSON for Jive's context job",
+  "print the CI/CD build plan (primary web target and any configured device-audit targets) as JSON for Jive's context job",
   function* (maybeContext) {
     const { jive } = yield* (yield* appExpoModules.Package).load();
     const plan = computeExpoBuildPlan({

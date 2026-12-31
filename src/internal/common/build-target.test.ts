@@ -19,7 +19,7 @@ const validateBuildPlan = Schema.encodeUnknownSync(BuildPlan, { onExcessProperty
 const validateUnifiedDeployPlan = Schema.encodeUnknownSync(UnifiedDeployPlan, { onExcessProperty: "error" });
 
 describe("computeExpoBuildPlan", () => {
-  test("plans a single web leg and assemble runner for a web-only app", () => {
+  test("plans a single web leg for a web-only app", () => {
     const plan = computeExpoBuildPlan({
       config: EXAMPLE_CONFIG,
       maybeCicd: Option.none(),
@@ -28,7 +28,6 @@ describe("computeExpoBuildPlan", () => {
     expect(validateBuildPlan(plan)).toEqual({
       tasks: [{ id: "web", runsOn: "ubuntu-latest", requiredSecrets: [] }],
       ordering: "parallel",
-      assemble: { runsOn: "ubuntu-latest", requiredSecrets: [] },
     });
   });
 
@@ -62,7 +61,6 @@ describe("computeExpoBuildPlan", () => {
         { id: "android-pixel-8", runsOn: ["self-hosted", "android", "pixel-8"], requiredSecrets: ["DEVICE_TOKEN"] },
       ],
       ordering: "parallel",
-      assemble: { runsOn: "ubuntu-latest", requiredSecrets: [] },
     });
   });
 
@@ -87,7 +85,6 @@ describe("computeExpoBuildPlan", () => {
     expect(validateBuildPlan(commitPlan)).toEqual({
       tasks: [{ id: "web", runsOn: "ubuntu-24.04", requiredSecrets: [] }],
       ordering: "parallel",
-      assemble: { runsOn: "ubuntu-24.04", requiredSecrets: [] },
     });
   });
 });

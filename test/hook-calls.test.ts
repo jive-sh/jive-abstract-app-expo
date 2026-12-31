@@ -1209,7 +1209,6 @@ describe("the hooks that contact nobody", () => {
               { id: "ios", runsOn: "macos-latest", requiredSecrets: [] },
             ],
             ordering: "parallel",
-            assemble: { runsOn: "ubuntu-latest", requiredSecrets: [] },
           });
         },
       ),

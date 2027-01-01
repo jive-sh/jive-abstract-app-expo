@@ -1,5 +1,5 @@
 import { describe, expect, test as buntest } from "bun:test";
-import { Effect, FileSystem, Layer, Option, Scope, pipe } from "effect";
+import { Effect, FileSystem, Layer, Option, Result, Scope, pipe } from "effect";
 import { effunct, type EffectGen } from "effective-modules";
 import type { PipelineContext } from "jive-abstract-library";
 import { effectTests, failureOf } from "../../common/test-support.test";
@@ -12,6 +12,8 @@ import type { AndroidDevice } from "../android-sdk/interface";
 import { AndroidUpgradeCheckImpl } from "../android-upgrade-check/impl";
 import { CustomDomainsImpl } from "../custom-domains/impl";
 import { CustomDomainChange, type CustomDomain, type CustomDomainChange as Change } from "../custom-domains/interface";
+import { DomainHostImpl, recordSetId } from "../domain-host/impl";
+import type { DnsRecordSet, DnsZone } from "../domain-host/interface";
 import { EasImpl } from "../eas/impl";
 import type { NativeBuild, PublishedUpdate, WebDeployment } from "../eas/interface";
 import { ExpoImpl } from "../expo/impl";
@@ -24,7 +26,7 @@ import { PreviewTestsImpl } from "../preview-tests/impl";
 import { SigningCredentialsImpl } from "../signing-credentials/impl";
 import { AppleTeam, type AndroidKeystores } from "../signing-credentials/interface";
 import { SiteInstallLinksImpl } from "../site-install-links/impl";
-import { DeployerImpl } from "./impl";
+import { DeployerImpl, candidateZonesFor, desiredRecordSets, normalizeDnsName, normalizeDnsValue, recordSetValuesMatch, relativeDnsNameInZone } from "./impl";
 
 const test = effectTests(buntest);
 
@@ -50,6 +52,14 @@ const appConfig: AppConfig = {
   androidPackage: Option.some("sh.jive.myapp"),
   iosBundleIdentifier: Option.some("sh.jive.myapp"),
 };
+
+const EXAMPLE_ZONE: DnsZone = { id: "example.com", name: "example.com", nameServers: ["ns1.cloudflare.com", "ns2.cloudflare.com"] };
+const JIVE_ZONE: DnsZone = { id: "jive.sh", name: "jive.sh", nameServers: ["ns1.cloudflare.com", "ns2.cloudflare.com"] };
+const SUB_ZONE: DnsZone = { id: "sub.example.com", name: "sub.example.com", nameServers: ["ns1.cloudflare.com", "ns2.cloudflare.com"] };
+
+type RecordSetSpec = { readonly zone: string; readonly name: string; readonly type: string; readonly values: ReadonlyArray<string> };
+
+const dnsRecordSet = (spec: RecordSetSpec): DnsRecordSet => ({ id: recordSetId(spec), ...spec, maybeTtlSeconds: Option.none() });
 
 const registeredDomain: CustomDomain = {
   id: "domain-1",
@@ -83,6 +93,10 @@ interface Scenario {
   readonly buildsEasCannotGive: ReadonlyArray<string>;
   /** The custom domain as EAS describes it once the deploy has registered it. */
   readonly domain: CustomDomain;
+  /** Answers for `domain-host.zone` and `domain-host.recordSet` during custom-domain DNS reconciliation. */
+  readonly getZone: (zone: string) => Result.Result<Option.Option<DnsZone>, string>;
+  readonly getRecordSet: (id: string) => Result.Result<Option.Option<DnsRecordSet>, string>;
+  readonly createRecordSet: (spec: RecordSetSpec) => Result.Result<DnsRecordSet, string>;
   /** Whether EAS says it published the updates it was asked for. */
   readonly easReportsUpdates: boolean;
   /** Why no emulator was seen running the update, when none was. */
@@ -106,6 +120,9 @@ const PRODUCTION: Scenario = {
   maybeUpgradeRefusal: Option.none(),
   buildsEasCannotGive: [],
   domain: registeredDomain,
+  getZone: (zone) => (zone === "example.com" ? Result.succeed(Option.some(EXAMPLE_ZONE)) : Result.succeed(Option.none())),
+  getRecordSet: () => Result.succeed(Option.none()),
+  createRecordSet: (spec) => Result.succeed(dnsRecordSet(spec)),
   easReportsUpdates: true,
   maybeUpdateProblem: Option.none(),
   maybeLiveSiteProblem: Option.none(),
@@ -193,6 +210,20 @@ function deploying(scenario: Scenario) {
       return { change: CustomDomainChange.Registered(), domain: scenario.domain };
     },
   });
+  const domainHost = DomainHostImpl.mockLayer({
+    *getZone(organization: string, zone: string): EffectGen<Option.Option<DnsZone>, string> {
+      record("getZone", { organization, zone });
+      return yield* Effect.fromResult(scenario.getZone(zone));
+    },
+    *getRecordSet(organization: string, id: string): EffectGen<Option.Option<DnsRecordSet>, string> {
+      record("getRecordSet", { organization, id });
+      return yield* Effect.fromResult(scenario.getRecordSet(id));
+    },
+    *createRecordSet(organization: string, spec: RecordSetSpec): EffectGen<DnsRecordSet, string> {
+      record("createRecordSet", { organization, spec });
+      return yield* Effect.fromResult(scenario.createRecordSet(spec));
+    },
+  });
   const fileSystem = FileSystem.layerNoop({
     makeDirectory: () => Effect.void,
     writeFileString: (path, content) => Effect.sync(() => record("writeFile", { path, content: JSON.parse(content) })),
@@ -254,6 +285,7 @@ function deploying(scenario: Scenario) {
             eas,
             credentials,
             customDomains,
+            domainHost,
             siteInstallLinks,
             androidSdk,
             upgradeCheck,
@@ -471,7 +503,7 @@ describe("deploy of a new Android build", () => {
 describe("deploy with a custom domain", () => {
   const INSTALL_LINKS_WRITTEN = { path: "dist/web/Production/install-links.json", content: NEW_BUILD_LINKS };
 
-  test("production writes assetlinks.json from the keystore the build created, deploys, registers the domain, then updates", function* () {
+  test("production writes assetlinks.json from the keystore the build created, deploys, registers the domain, reconciles DNS, then updates", function* () {
     const calls = yield* deploy({ ...PRODUCTION, app: withDomain("android") });
     expect(methods(calls)).toEqual([
       "readInstallLinks",
@@ -483,6 +515,10 @@ describe("deploy with a custom domain", () => {
       "writeFile",
       "deployWeb",
       "ensureCustomDomain",
+      "getZone",
+      "getZone",
+      "getRecordSet",
+      "createRecordSet",
       "publishUpdate",
       "checkInstalledUpdate",
       "checkLiveSite",
@@ -501,6 +537,14 @@ describe("deploy with a custom domain", () => {
       },
     ]);
     expect(inputsOf(calls, "ensureCustomDomain")).toEqual([{ projectId: PROJECT_ID, hostname: "app.example.com" }]);
+    expect(inputsOf(calls, "getZone")).toEqual([
+      { organization: "jive-sh", zone: "app.example.com" },
+      { organization: "jive-sh", zone: "example.com" },
+    ]);
+    expect(inputsOf(calls, "getRecordSet")).toEqual([{ organization: "jive-sh", id: "example.com/app/cname" }]);
+    expect(inputsOf(calls, "createRecordSet")).toEqual([
+      { organization: "jive-sh", spec: { zone: "example.com", name: "app", type: "CNAME", values: ["my-app.expo.app"] } },
+    ]);
   });
 
   test("an iOS app gets apple-app-site-association naming its team and bundle identifier", function* () {
@@ -539,8 +583,232 @@ describe("deploy with a custom domain", () => {
     expect(methods(calls)).toContain("publishUpdate");
   });
 
-  test("a web-only app registers the domain without reading any signing credentials", function* () {
-    expect(methods(yield* deploy({ ...PRODUCTION, app: withDomain() }))).toEqual(["deployWeb", "ensureCustomDomain"]);
+  test("a web-only app registers the domain and reconciles DNS without reading any signing credentials", function* () {
+    expect(methods(yield* deploy({ ...PRODUCTION, app: withDomain() }))).toEqual([
+      "deployWeb",
+      "ensureCustomDomain",
+      "getZone",
+      "getZone",
+      "getRecordSet",
+      "createRecordSet",
+    ]);
+  });
+
+  test("reconciles missing routing, ownership verification, and certificate validation record sets through domain-host.recordSet", function* () {
+    const fullDomain: CustomDomain = {
+      id: "domain-1",
+      hostname: "app.example.com",
+      records: [
+        { purpose: "routing", type: "CNAME", name: "app.example.com", content: "my-app.expo.app", isConfigured: false },
+        { purpose: "ownership verification", type: "TXT", name: "_cf-custom-hostname.app.example.com", content: "verify-Token-123", isConfigured: false },
+        {
+          purpose: "certificate validation",
+          type: "CNAME",
+          name: "_acme-challenge.app.example.com",
+          content: "app.example.com.abc.dcv.cloudflare.com",
+          isConfigured: false,
+        },
+      ],
+      setup: Option.some({ status: "PENDING", verificationStatus: Option.some("PENDING"), sslStatus: Option.none(), errors: [] }),
+    };
+    const noAppZone = Result.fail('repository:1 has no grant of "read" on the zone "app.example.com"');
+    const calls = yield* deploy({
+      ...PRODUCTION,
+      app: withDomain(),
+      domain: fullDomain,
+      getZone: (zone) => (zone === "example.com" ? Result.succeed(Option.some(EXAMPLE_ZONE)) : noAppZone),
+      getRecordSet: () => Result.succeed(Option.none()),
+    });
+    expect(inputsOf(calls, "getZone")).toEqual([
+      { organization: "jive-sh", zone: "app.example.com" },
+      { organization: "jive-sh", zone: "example.com" },
+    ]);
+    expect(inputsOf(calls, "getRecordSet")).toEqual([
+      { organization: "jive-sh", id: "example.com/app/cname" },
+      { organization: "jive-sh", id: "example.com/_cf-custom-hostname.app/txt" },
+      { organization: "jive-sh", id: "example.com/_acme-challenge.app/cname" },
+    ]);
+    expect(inputsOf(calls, "createRecordSet")).toEqual([
+      { organization: "jive-sh", spec: { zone: "example.com", name: "app", type: "CNAME", values: ["my-app.expo.app"] } },
+      { organization: "jive-sh", spec: { zone: "example.com", name: "_cf-custom-hostname.app", type: "TXT", values: ["verify-Token-123"] } },
+      {
+        organization: "jive-sh",
+        spec: { zone: "example.com", name: "_acme-challenge.app", type: "CNAME", values: ["app.example.com.abc.dcv.cloudflare.com"] },
+      },
+    ]);
+  });
+
+  test("is idempotent when existing record sets already match (case/trailing-dot-insensitive for CNAME, exact for TXT)", function* () {
+    const fullDomain: CustomDomain = {
+      id: "domain-1",
+      hostname: "app.example.com",
+      records: [
+        { purpose: "routing", type: "CNAME", name: "app.example.com", content: "my-app.expo.app", isConfigured: true },
+        { purpose: "ownership verification", type: "TXT", name: "_cf-custom-hostname.app.example.com", content: "verify-Token-123", isConfigured: true },
+      ],
+      setup: Option.some({ status: "ACTIVE", verificationStatus: Option.some("ACTIVE"), sslStatus: Option.some("ACTIVE"), errors: [] }),
+    };
+    const existingById: Readonly<Record<string, DnsRecordSet>> = {
+      "example.com/app/cname": dnsRecordSet({ zone: "example.com", name: "app", type: "CNAME", values: ["MY-APP.EXPO.APP."] }),
+      "example.com/_cf-custom-hostname.app/txt": dnsRecordSet({
+        zone: "example.com",
+        name: "_cf-custom-hostname.app",
+        type: "TXT",
+        values: ["verify-Token-123"],
+      }),
+    };
+    const calls = yield* deploy({
+      ...PRODUCTION,
+      app: withDomain(),
+      domain: fullDomain,
+      getRecordSet: (id) => Result.succeed(Option.fromUndefinedOr(existingById[id])),
+    });
+    expect(methods(calls)).toEqual(["deployWeb", "ensureCustomDomain", "getZone", "getZone", "getRecordSet", "getRecordSet"]);
+  });
+
+  test("leaves a conflicting TXT set intact even when an earlier routing set is missing", function* () {
+    const domain: CustomDomain = {
+      ...registeredDomain,
+      records: [
+        ...registeredDomain.records,
+        { purpose: "ownership verification", type: "TXT", name: "_cf.app.example.com", content: "proof", isConfigured: false },
+      ],
+    };
+    const txt = dnsRecordSet({ zone: "example.com", name: "_cf.app", type: "TXT", values: ["proof", "another-product"] });
+    const { calls, result } = yield* deploying({
+      ...PRODUCTION,
+      app: withDomain(),
+      domain,
+      getRecordSet: (id) => Result.succeed(id === txt.id ? Option.some(txt) : Option.none()),
+    });
+    expect(failureOf(result)).toContain(`DNS record set "${txt.id}" has different values. Release it through the product that owns it`);
+    expect(methods(calls)).toEqual(["deployWeb", "ensureCustomDomain", "getZone", "getZone", "getRecordSet", "getRecordSet"]);
+  });
+
+  test("does not report success when the DNS host returns a different value after create", function* () {
+    const { calls, result } = yield* deploying({
+      ...PRODUCTION,
+      app: withDomain("android"),
+      createRecordSet: (spec) => Result.succeed(dnsRecordSet({ ...spec, values: ["other.expo.app"] })),
+    });
+    expect(failureOf(result)).toContain('different values for "example.com/app/cname"');
+    expect(methods(calls)).not.toContain("publishUpdate");
+  });
+
+  test("reconciles an apex domain under <zone>/@/<type> and <zone>/_cf-custom-hostname/txt, and supports delegated sub-zones", function* () {
+    const apexDomain: CustomDomain = {
+      id: "domain-apex",
+      hostname: "jive.sh",
+      records: [
+        { purpose: "routing", type: "CNAME", name: "jive.sh", content: "my-app.expo.app", isConfigured: false },
+        { purpose: "ownership verification", type: "TXT", name: "_cf-custom-hostname.jive.sh", content: "apex-token", isConfigured: false },
+      ],
+      setup: Option.some({ status: "PENDING", verificationStatus: Option.none(), sslStatus: Option.none(), errors: [] }),
+    };
+    const apexCalls = yield* deploy({
+      ...PRODUCTION,
+      app: { ...withDomain(), domain: Option.some("jive.sh") },
+      domain: apexDomain,
+      getZone: (zone) => (zone === "jive.sh" ? Result.succeed(Option.some(JIVE_ZONE)) : Result.succeed(Option.none())),
+    });
+    expect(inputsOf(apexCalls, "getZone")).toEqual([{ organization: "jive-sh", zone: "jive.sh" }]);
+    expect(inputsOf(apexCalls, "createRecordSet")).toEqual([
+      { organization: "jive-sh", spec: { zone: "jive.sh", name: "@", type: "CNAME", values: ["my-app.expo.app"] } },
+      { organization: "jive-sh", spec: { zone: "jive.sh", name: "_cf-custom-hostname", type: "TXT", values: ["apex-token"] } },
+    ]);
+
+    const subDomain: CustomDomain = {
+      id: "domain-sub",
+      hostname: "app.sub.example.com",
+      records: [{ purpose: "routing", type: "CNAME", name: "app.sub.example.com", content: "my-app.expo.app", isConfigured: false }],
+      setup: Option.some({ status: "PENDING", verificationStatus: Option.none(), sslStatus: Option.none(), errors: [] }),
+    };
+    const subCalls = yield* deploy({
+      ...PRODUCTION,
+      app: { ...withDomain(), domain: Option.some("app.sub.example.com") },
+      domain: subDomain,
+      getZone: (zone) => (zone === "sub.example.com" ? Result.succeed(Option.some(SUB_ZONE)) : Result.succeed(Option.none())),
+    });
+    expect(inputsOf(subCalls, "getZone")).toEqual([
+      { organization: "jive-sh", zone: "app.sub.example.com" },
+      { organization: "jive-sh", zone: "sub.example.com" },
+    ]);
+    expect(inputsOf(subCalls, "createRecordSet")).toEqual([
+      { organization: "jive-sh", spec: { zone: "sub.example.com", name: "app", type: "CNAME", values: ["my-app.expo.app"] } },
+    ]);
+  });
+
+  test("a pull request or an unmapped branch cannot request the production domain by naming its environment", function* () {
+    for (const context of [pullRequest, { ...commit, sourceBranch: "feature" }]) {
+      const { result, calls } = yield* deploying({ ...PRODUCTION, context, app: withDomain() });
+      expect(failureOf(result)).toContain("Use a branch configured to deploy Production");
+      expect(calls).toEqual([]);
+    }
+  });
+
+  test("checks the EAS hostname and every record owner before contacting the DNS host", function* () {
+    const otherHost = { ...registeredDomain, hostname: "other.example.com" };
+    const otherRecord: CustomDomain = {
+      ...registeredDomain,
+      records: [
+        ...registeredDomain.records,
+        { purpose: "ownership verification", type: "TXT", name: "_cf.other.example.com", content: "proof", isConfigured: false },
+      ],
+    };
+    for (const domain of [otherHost, otherRecord]) {
+      const { result, calls } = yield* deploying({ ...PRODUCTION, app: withDomain(), domain });
+      expect(failureOf(result)).toContain("other.example.com");
+      expect(methods(calls)).toEqual(["deployWeb", "ensureCustomDomain"]);
+    }
+  });
+
+  test("a different zone returned by the DNS host cannot redirect a write or trigger a parent lookup", function* () {
+    const { result, calls } = yield* deploying({ ...PRODUCTION, app: withDomain(), getZone: () => Result.succeed(Option.some(JIVE_ZONE)) });
+    expect(failureOf(result)).toContain('returned zone "jive.sh" for "app.example.com"');
+    expect(methods(calls)).toEqual(["deployWeb", "ensureCustomDomain", "getZone"]);
+  });
+
+  test("fails hard before publishing updates when zone lookup, recordSet read/write, or a server-side conflict is refused", function* () {
+    const missingZone = yield* deploying({ ...PRODUCTION, app: withDomain("android"), getZone: () => Result.succeed(Option.none()) });
+    expect(failureOf(missingZone.result)).toBe(
+      "No DNS zone matching \"app.example.com\" was found in jive-sh's domain-host (checked app.example.com, example.com). Ensure the zone exists in jive-sh's domain-host connector and is within its reach.",
+    );
+    expect(methods(missingZone.calls)).not.toContain("publishUpdate");
+
+    const refusedZones = yield* deploying({
+      ...PRODUCTION,
+      app: withDomain("android"),
+      getZone: (zone) => Result.fail(`has no grant of "read" on the zone "${zone}"`),
+    });
+    expect(failureOf(refusedZones.result)).toBe(
+      'Cannot resolve DNS zone for "app.example.com" in jive-sh\'s domain-host (checked app.example.com, example.com): has no grant of "read" on the zone "app.example.com"; has no grant of "read" on the zone "example.com"',
+    );
+    expect(methods(refusedZones.calls)).not.toContain("publishUpdate");
+
+    const refusedGet = yield* deploying({
+      ...PRODUCTION,
+      app: withDomain("android"),
+      getRecordSet: () => Result.fail('has no grant of "read" on the recordSet "example.com/app/cname"'),
+    });
+    expect(failureOf(refusedGet.result)).toBe('has no grant of "read" on the recordSet "example.com/app/cname"');
+    expect(methods(refusedGet.calls)).not.toContain("createRecordSet");
+    expect(methods(refusedGet.calls)).not.toContain("publishUpdate");
+
+    const refusedCreate = yield* deploying({
+      ...PRODUCTION,
+      app: withDomain("android"),
+      createRecordSet: () => Result.fail('has no grant of "write" on the recordSet "example.com/app/cname"'),
+    });
+    expect(failureOf(refusedCreate.result)).toBe('has no grant of "write" on the recordSet "example.com/app/cname"');
+    expect(methods(refusedCreate.calls)).not.toContain("publishUpdate");
+
+    const conflictCreate = yield* deploying({
+      ...PRODUCTION,
+      app: withDomain("android"),
+      createRecordSet: () => Result.fail('Conflicting A record set already exists at "app" in zone "example.com" (example.com/app/a)'),
+    });
+    expect(failureOf(conflictCreate.result)).toBe('Conflicting A record set already exists at "app" in zone "example.com" (example.com/app/a)');
+    expect(methods(conflictCreate.calls)).not.toContain("publishUpdate");
   });
 
   test("with domain null, nothing reads credentials, writes association files or touches the domain", function* () {
@@ -662,5 +930,56 @@ describe("the check of the live site", () => {
     const { result, calls } = yield* deploying({ ...PRODUCTION, maybeLiveSiteProblem: Option.some("no install link") });
     expect(failureOf(result)).toBe("no install link");
     expect(methods(calls).slice(-3)).toEqual(["publishUpdate", "checkInstalledUpdate", "checkLiveSite"]);
+  });
+});
+
+describe("DNS helpers", () => {
+  buntest("candidateZonesFor walks suffixes most-specific first down to 2 labels", () => {
+    expect(candidateZonesFor("app.example.com")).toEqual(["app.example.com", "example.com"]);
+    expect(candidateZonesFor("a.b.example.com.")).toEqual(["a.b.example.com", "b.example.com", "example.com"]);
+    expect(candidateZonesFor("jive.sh")).toEqual(["jive.sh"]);
+  });
+
+  buntest("normalizeDnsName and relativeDnsNameInZone normalize case, trailing dots, apex, and subdomains", () => {
+    expect(normalizeDnsName("  App.Example.Com. ")).toBe("app.example.com");
+    expect(relativeDnsNameInZone("jive.sh", "jive.sh")).toBe("@");
+    expect(relativeDnsNameInZone("JIVE.SH.", "jive.sh.")).toBe("@");
+    expect(relativeDnsNameInZone("app.example.com", "example.com")).toBe("app");
+    expect(relativeDnsNameInZone("_cf-custom-hostname.app.example.com.", "Example.Com.")).toBe("_cf-custom-hostname.app");
+    expect(relativeDnsNameInZone("app.sub.example.com", "sub.example.com")).toBe("app");
+  });
+
+  buntest("normalizeDnsValue and recordSetValuesMatch respect record type semantics", () => {
+    expect(normalizeDnsValue("CNAME", "My-App.Expo.App.")).toBe("my-app.expo.app");
+    expect(normalizeDnsValue("TXT", "  CaseSensitiveToken  ")).toBe("CaseSensitiveToken");
+    expect(recordSetValuesMatch("CNAME", ["MY-APP.EXPO.APP."], ["my-app.expo.app"])).toBe(true);
+    expect(recordSetValuesMatch("CNAME", ["my-app.expo.app", "other.expo.app"], ["my-app.expo.app"])).toBe(false);
+    expect(recordSetValuesMatch("TXT", ["Token"], ["token"])).toBe(false);
+    expect(recordSetValuesMatch("TXT", ["b", "a"], ["a", "b"])).toBe(true);
+  });
+
+  buntest("desiredRecordSets groups records by canonical id and rejects conflicting CNAME targets or empty values", () => {
+    expect(
+      desiredRecordSets("example.com", [
+        { purpose: "routing", type: "CNAME", name: "app.example.com", content: "my-app.expo.app.", isConfigured: true },
+        { purpose: "ownership verification", type: "TXT", name: "_cf.app.example.com", content: "proof", isConfigured: false },
+      ]),
+    ).toEqual(
+      Result.succeed([
+        { id: "example.com/app/cname", zone: "example.com", name: "app", fqdn: "app.example.com", type: "CNAME", values: ["my-app.expo.app"] },
+        { id: "example.com/_cf.app/txt", zone: "example.com", name: "_cf.app", fqdn: "_cf.app.example.com", type: "TXT", values: ["proof"] },
+      ]),
+    );
+
+    expect(
+      desiredRecordSets("example.com", [
+        { purpose: "routing", type: "CNAME", name: "app.example.com", content: "a.expo.app", isConfigured: false },
+        { purpose: "certificate validation", type: "CNAME", name: "app.example.com", content: "b.expo.app", isConfigured: false },
+      ]),
+    ).toEqual(Result.fail('DNS CNAME record set "example.com/app/cname" has multiple conflicting target values: [a.expo.app, b.expo.app]'));
+
+    expect(desiredRecordSets("example.com", [{ purpose: "routing", type: "CNAME", name: "app.example.com", content: "   ", isConfigured: false }])).toEqual(
+      Result.fail('DNS CNAME record set "example.com/app/cname" has an empty target value'),
+    );
   });
 });

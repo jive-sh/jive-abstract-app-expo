@@ -123,10 +123,20 @@ async function runAndCheck(input: HookInput, check: (run: HookRun) => void): Pro
               }),
             )
           : "";
-        calls.push(stable(`${JSON.stringify(argv)}${place} ${JSON.stringify(variables)}${uploads}`));
-        if (input.keepsRunning.some((matching) => commandLine.includes(matching))) return new Promise<Response>(() => {});
+        const jiveInput = commandLine.startsWith("jive ")
+          ? pipe(
+              Arr.findFirstIndex(argv, (argument) => argument === "--input"),
+              Option.flatMap((flag) => Arr.get(argv, flag + 1)),
+              Option.filter((value) => value.startsWith("@")),
+              Option.map((value) => ` input ${readFileSync(value.slice(1), "utf8")}`),
+              Option.getOrElse(() => ""),
+            )
+          : "";
+        const stableCommandLine = stable(`${commandLine}${jiveInput}`);
+        calls.push(stable(`${JSON.stringify(argv)}${place} ${JSON.stringify(variables)}${uploads}${jiveInput}`));
+        if (input.keepsRunning.some((matching) => stableCommandLine.includes(matching))) return new Promise<Response>(() => {});
         const result = Option.match(
-          Arr.findFirst(input.commands, ({ matching }) => commandLine.includes(matching)),
+          Arr.findFirst(input.commands, ({ matching }) => stableCommandLine.includes(matching)),
           {
             onNone: () => ({ exitCode: 0, stdout: "", stderr: "" }),
             onSome: (command) => command.result,

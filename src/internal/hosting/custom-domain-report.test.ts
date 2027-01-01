@@ -19,7 +19,7 @@ test("lists every record with whether it was found, and the statuses, without ca
   expect(active).toBe(false);
   expect(text).toContain("registered on the EAS project by this deploy");
   expect(text).toContain("setup PENDING, ownership verification PENDING, SSL certificate not reported");
-  expect(text).toContain("1 of 2 not found yet; this deploy does not create them");
+  expect(text).toContain("1 of 2 not verified by EAS yet; reconciled through domain-host");
   expect(text).toContain("[found  ] CNAME app.example.com -> my-app.expo.app  (routing)");
   expect(text).toContain("[missing] TXT   _cf-custom-hostname.app.example.com -> token  (ownership verification)");
   expect(text).toContain("EAS reports: TXT record not found");

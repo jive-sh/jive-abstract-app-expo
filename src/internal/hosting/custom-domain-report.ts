@@ -5,10 +5,11 @@ const ACTIVE = "ACTIVE";
 
 /**
  * What the deploy log says about the custom domain: what this deploy changed, EAS's setup status, and every DNS
- * record the domain needs with whether EAS found it. Creating the records is the domain owner's step, so a
- * missing one is reported, never a failure. `active` is true once EAS says the domain is set up, so that it serves
- * production; `ready` only when EAS has also found every record. A domain can serve production for good without that, as
- * jive.sh does: EAS calls it active and reports two of its three records missing (2026-12-31).
+ * record EAS checks with whether EAS last found it. The deploy reconciles those records through the organization's
+ * `domain-host` connector; EAS may still report them unverified until DNS propagates and EAS rechecks. `active` is
+ * true once EAS says the domain is set up, so that it serves production; `ready` only when EAS has also found every
+ * record. A domain can serve production for good without that, as jive.sh does: EAS calls it active and reports two of
+ * its three records missing (2026-12-31).
  */
 export function describeCustomDomain(input: { readonly change: CustomDomainChange; readonly domain: CustomDomain }): {
   readonly text: string;
@@ -34,7 +35,7 @@ export function describeCustomDomain(input: { readonly change: CustomDomainChang
   const lines = [
     `Custom domain ${domain.hostname}: ${what}.`,
     `  Status: ${status}.`,
-    `  DNS records it needs at its DNS provider (${missing.length === 0 ? "all found" : `${missing.length} of ${domain.records.length} not found yet; this deploy does not create them`}):`,
+    `  DNS records EAS checks (${missing.length === 0 ? "all found" : `${missing.length} of ${domain.records.length} not verified by EAS yet; reconciled through domain-host`}):`,
     ...domain.records.map(
       (record) => `    [${record.isConfigured ? "found  " : "missing"}] ${record.type.padEnd(5)} ${record.name} -> ${record.content}  (${record.purpose})`,
     ),

@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { Option, Record, Schema } from "effect";
 import { BuildPlan, PACKAGE_SCHEMA_FILE, UnifiedDeployPlan, previewBranchTag, renderPackageSchema } from "jive-abstract-library";
 import { PackageJsonSchema } from "../src/internal/public/manifest";
+import { PROCESS_ENV_DECLARATION_FILE } from "../src/internal/variables/process-env-declaration";
 import { EXAMPLE_CONFIG, examplePlanApp, packageJsonText } from "../src/internal/public/example-app.test";
 import {
   ANDROID_UPDATE,
@@ -1088,6 +1089,15 @@ module.exports = ({ config }) => {
 };
 `;
 
+/** What the build writes for EXAMPLE_CONFIG, whose three environments set one EXPO_PUBLIC_ variable. */
+const PROCESS_ENV = `// Written from package.json by every build of jive-abstract-app-expo: the EXPO_PUBLIC_ variables Expo inlines into the app.
+declare namespace NodeJS {
+  interface ProcessEnv {
+    readonly EXPO_PUBLIC_LABEL: string | undefined;
+  }
+}
+`;
+
 describe("build", () => {
   test.concurrent(
     "writes both generated files and package.schema.json, then exports each environment with its variables, contacting nobody",
@@ -1098,12 +1108,14 @@ describe("build", () => {
           "app.config.cjs": APP_CONFIG,
           "eas.json": EAS_JSON,
           [PACKAGE_SCHEMA_FILE]: renderPackageSchema(PackageJsonSchema),
+          [PROCESS_ENV_DECLARATION_FILE]: PROCESS_ENV,
         });
         expect(run.stdout).toBe("");
         expect(run.stderr).toBe(
           lines(
             `Updated ${PACKAGE_SCHEMA_FILE}`,
             "Wrote app.config.cjs, which makes app.example.com the universal link and App Link domain of: android, ios",
+            `Wrote ${PROCESS_ENV_DECLARATION_FILE}, which types the EXPO_PUBLIC_ variables of package.json as properties of process.env`,
             "Wrote eas.json with a build profile per environment: Staging, Production",
             "Exporting the web app for Staging into dist/web/Staging",
             "Exporting the web app for Production into dist/web/Production",
@@ -1191,11 +1203,11 @@ describe("build", () => {
   );
 
   test.concurrent(
-    "a web-only app gets neither Expo generated file, writes package.schema.json, and removes a stale app.config.cjs",
+    "a web-only app gets neither Expo generated file, writes package.schema.json and its variables' types, and removes a stale app.config.cjs",
     () =>
       withHookRun({ ...BUILD, files: { "package.json": manifestOf(EXAMPLE_CONFIG), "app.config.cjs": APP_CONFIG } }, (run) => {
         expect(run.calls).toEqual(BUILD_CALLS);
-        expect(Object.keys(run.files)).toEqual(["package.json", PACKAGE_SCHEMA_FILE]);
+        expect(Object.keys(run.files)).toEqual([PROCESS_ENV_DECLARATION_FILE, "package.json", PACKAGE_SCHEMA_FILE]);
         expect(Record.get(run.files, PACKAGE_SCHEMA_FILE)).toEqual(Option.some(renderPackageSchema(PackageJsonSchema)));
         expect(run.exitCode).toBe(0);
       }),
@@ -1258,6 +1270,7 @@ describe("build", () => {
           "app.config.cjs": APP_CONFIG,
           "eas.json": EAS_JSON,
           [PACKAGE_SCHEMA_FILE]: renderPackageSchema(PackageJsonSchema),
+          [PROCESS_ENV_DECLARATION_FILE]: PROCESS_ENV,
         });
         expect(run.stderr).toContain("Skipping web exports for device audit target android (android)\n");
         expect(run.stderr).toContain("Build complete (android)\n");

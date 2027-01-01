@@ -80,7 +80,7 @@ building or passing its own audit fails this package's audit.
     "dev": "jive-app-expo dev"
   },
   "dependencies": { "expo": "~58.0.19" },
-  "devDependencies": { "@types/bun": "^1.5.0", "eas-cli": "^25.3.0", "jive-abstract-app-expo": "^0.22.0", "playwright": "^1.66.1", "typescript": "~6.0.3" },
+  "devDependencies": { "@types/bun": "^1.5.0", "eas-cli": "^25.3.0", "jive-abstract-app-expo": "^0.23.0", "playwright": "^1.66.1", "typescript": "~6.0.3" },
   "jive": {
     "app-expo": {
       "web": { "subdomain": "my-app" },
@@ -168,10 +168,14 @@ type check, the tests (`bun test`), the lint that bans `null` and `undefined`, a
 ```
 
   [`tsconfig.package.json`](tsconfig.package.json) is jive-abstract-library's strict settings with the browser's types, and
-  covers every TypeScript file of the app. It leaves out `noPropertyAccessFromIndexSignature`, because Expo puts a variable's
-  value into the app only where the code says `process.env.EXPO_PUBLIC_NAME`, and that option asks for
-  `process.env["EXPO_PUBLIC_NAME"]`, which Expo
-  [doesn't support](https://docs.expo.dev/guides/environment-variables/#how-to-read-from-environment-variables).
+  covers every TypeScript file of the app.
+- `expo-public-env.d.ts` in its `.gitignore`, as the template has it. Expo puts a variable's value into the app only where the
+  code says `process.env.EXPO_PUBLIC_NAME`
+  ([reading environment variables](https://docs.expo.dev/guides/environment-variables/#how-to-read-from-environment-variables)),
+  and `noPropertyAccessFromIndexSignature` refuses that dot for a name `process.env` doesn't declare. So every build, and
+  `jive-app-expo dev` as it starts, writes that file from `package.json`: each `EXPO_PUBLIC_` name an environment or the
+  preview sets becomes a property of `process.env`, typed `string | undefined`, since another environment or `expo start`
+  by hand may leave it unset. A variable the app reads is declared in `variables`; reading one that isn't fails the type check.
 - `effect` in its dependencies, for `Option`.
 - its code formatted with the library's settings. The audit names each file that isn't, and prints the command that formats
   them.
@@ -191,17 +195,23 @@ React and React Native take and give null in a few places. None of them needs an
 | A context with no value yet | `createContext(Option.none<Session>())` |
 | An effect with nothing to clean up on one of its paths | `return () => {};` on that path |
 | A hook that can answer null | `Option.fromNullOr(useColorScheme())` |
-| A variable of the environment, which Expo types `any` | `Option.liftPredicate(Predicate.isString)(process.env.EXPO_PUBLIC_NAME)` |
+| A variable of the environment, declared in `variables` | `Option.fromUndefinedOr(process.env.EXPO_PUBLIC_NAME)` |
 
 An app moving from a version before 0.11.0, whose audit checked only the web exports, passes once its code follows these. Its
 `jive:cicd:audit` script then needs no `tsc` or `bun test` of its own before `jive-app-expo cicd audit`.
+
+An app moving from a version before 0.23.0 does three things:
+
+- adds `expo-public-env.d.ts` to its `.gitignore`. Otherwise the audit lints that generated file and refuses its `undefined`.
+- declares in `variables` each `EXPO_PUBLIC_` variable it reads, and reads it with `Option.fromUndefinedOr`, as in the table above.
+- reads any other variable with brackets, as in `process.env["CI"]`, because the type check now refuses a dot there.
 
 ## What each hook does
 
 | Hook | Behavior |
 | --- | --- |
 | `build:plan` | Validates `package.json` and prints the CI/CD `BuildPlan` JSON: always the primary `web` build & audit leg (defaulting to `ubuntu-latest`, `requiredSecrets: []`), plus one parallel matrix leg per entry in `jive["app-expo"].audits.devices` (defaulting to `ubuntu-latest` for `android` and `macos-latest` for `ios`). |
-| `build` | Target-aware via `JIVE_BUILD_TARGET`. Writes `package.schema.json` (and sets `"$schema": "./package.schema.json"` via `jive-abstract-library`'s `buildPackageManifest`), validates `package.json` (schema and cross-field rules), writes `app.config.cjs` when a domain and native platforms are set (or removes a stale generated one), checks the Expo config, and writes `eas.json` when native platforms are on. When `JIVE_BUILD_TARGET` is unset (local dev) or `"web"`, exports the web app into `dist/web/<environment>` for every deployable environment, Preview last and, in a run that deploys one, with [its branch's client](#a-preview-with-its-branchs-server) when `preview.client` names one. When `JIVE_BUILD_TARGET` is `"base"` (the `assemble` job), verifies and preserves the downloaded `dist/web/` exports without wiping or re-exporting them. When `JIVE_BUILD_TARGET` names a device-audit target (e.g. `"android"` or `"ios"`), skips web exports. Never contacts EAS. |
+| `build` | Target-aware via `JIVE_BUILD_TARGET`. Writes `package.schema.json` (and sets `"$schema": "./package.schema.json"` via `jive-abstract-library`'s `buildPackageManifest`), validates `package.json` (schema and cross-field rules), writes `app.config.cjs` when a domain and native platforms are set (or removes a stale generated one), writes `expo-public-env.d.ts` (the types of the `EXPO_PUBLIC_` variables), checks the Expo config, and writes `eas.json` when native platforms are on. When `JIVE_BUILD_TARGET` is unset (local dev) or `"web"`, exports the web app into `dist/web/<environment>` for every deployable environment, Preview last and, in a run that deploys one, with [its branch's client](#a-preview-with-its-branchs-server) when `preview.client` names one. When `JIVE_BUILD_TARGET` is `"base"` (the `assemble` job), verifies and preserves the downloaded `dist/web/` exports without wiping or re-exporting them. When `JIVE_BUILD_TARGET` names a device-audit target (e.g. `"android"` or `"ios"`), skips web exports. Never contacts EAS. |
 | `audit` | Built on `jive-abstract-library`'s `defineAuditCommand` (supporting `--all` and `JIVE_AUDIT_FULL=1` to bypass affected-file scoping) and target-aware via `JIVE_BUILD_TARGET`. Always validates `package.json` (schema and cross-field rules), verifies `"$schema": "./package.schema.json"`, and verifies `package.schema.json` exists and matches the current generated schema (`auditPackageManifest`). When unset (local dev), runs the shared in-process library audit ([What the audit needs](#what-the-audit-needs)), checks every web export, and runs affected Playwright web E2E and Maestro native E2E suites using the single shared `AuditContext`. On `"web"`, runs the shared in-process library audit, web export check, Playwright web E2E, and Maestro E2E only for native platforms not covered by a dedicated `audits.devices` leg. On a device-audit target (e.g. `"android"`, `"ios"`, or a named device entry in `audits.devices`), skips library/web checks and runs only manifest validation plus that target's affected Maestro flows. On `"base"`, validates the manifest and verifies every web export exists. When `JIVE_CI_STEP_TIMINGS_FILE` is set, records `audit:manifest`, `audit:app-expo`, `audit:web-export-check`, `audit:e2e-web`, and `audit:e2e-native` alongside `jive-abstract-library`'s audit sub-steps. |
 | `deploy:plan` | When `JIVE_DEPLOY_ENVIRONMENT` is unset (unified `plan` mode), prints a `UnifiedDeployPlan` scheduling every environment matching the run's branch/event (`Deploy <environment>`, `runsOn`, `requiredSecrets: ["EXPO_TOKEN"]`, sequential ordering). When `JIVE_DEPLOY_ENVIRONMENT` is set (transitional legacy mode), prints `{"deploy":true,"url":…}` for that single environment. |
 | `upload-artifacts` | Nothing; the pipeline's artifact already carries `dist/`, `app.config.cjs`, and `eas.json`. |

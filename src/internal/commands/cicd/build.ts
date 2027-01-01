@@ -13,6 +13,7 @@ import { appExpoModules } from "../../modules";
 import { validateAppExpoManifest } from "../../modules/package/impl";
 import { renderEasJson } from "../../native/eas-json";
 import { ABSTRACT_KEY, PREVIEW_ENVIRONMENT, PackageJsonSchema, type PackageJson } from "../../public/manifest";
+import { PROCESS_ENV_DECLARATION_FILE, writeProcessEnvDeclaration } from "../../variables/process-env-declaration";
 
 /**
  * In a run that deploys a preview, chooses the client the preview is built with, and answers the file that says which. None
@@ -34,7 +35,7 @@ function* clientForPreview(input: { readonly rootDir: string; readonly packageJs
 
 export const build = makeCicdCommand(
   "build",
-  "validate package.json, check the app is ready to deploy, write eas.json, package.schema.json, and the universal links config, and export the web app once per environment (target-aware via JIVE_BUILD_TARGET)",
+  "validate package.json, check the app is ready to deploy, write eas.json, package.schema.json, the types of its EXPO_PUBLIC_ variables and the universal links config, and export the web app once per environment (target-aware via JIVE_BUILD_TARGET)",
   function* () {
     const rootDir = yield* (yield* OSPlatform).getCurrentDirectory();
     const packageJson = yield* buildPackageManifest({ rootDir, schema: PackageJsonSchema, maybeJsonSchema: Option.none() }, validateAppExpoManifest);
@@ -50,6 +51,10 @@ export const build = makeCicdCommand(
         `Wrote ${GENERATED_APP_CONFIG_FILE}, which makes ${Option.getOrThrow(config.domain)} the universal link and App Link domain of: ${config.native.platforms.join(", ")}`,
       );
     }
+
+    // Before the type check, which reads it: the app's code reads each variable as a property of process.env.
+    yield* writeProcessEnvDeclaration({ path: join(rootDir, PROCESS_ENV_DECLARATION_FILE), config });
+    yield* Effect.log(`Wrote ${PROCESS_ENV_DECLARATION_FILE}, which types the EXPO_PUBLIC_ variables of package.json as properties of process.env`);
 
     const appConfig = yield* expo.readAppConfig();
     const errors = appConfigErrors(appConfig, config);

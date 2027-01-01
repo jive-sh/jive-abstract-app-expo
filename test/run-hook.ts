@@ -8,7 +8,7 @@ import { CommandCall, CommandResult, FAKES_URL_VARIABLE } from "./fakes/contract
 /**
  * Runs one hook of this abstract's CLI from source, the way the pipeline does: its own process, in an app's folder, with
  * only the environment given. The process can reach nothing real. Its requests go to a server here that answers for Expo
- * and the app's site, and EAS CLI, Expo CLI, sudo and the Android SDK's tools are fakes; every request and command is
+ * and the app's site, and EAS CLI, Expo CLI, Playwright, sudo and the Android SDK's tools are fakes; every request and command is
  * recorded in the order it happens.
  */
 
@@ -158,7 +158,9 @@ async function runAndCheck(input: HookInput, check: (run: HookRun) => void): Pro
     await Promise.all(Object.entries(input.files).map(([path, text]) => Bun.write(join(packageDir, path), text)));
     for (const tool of input.tools) {
       const path = join(root, tool);
-      await Bun.write(path, `#!/bin/sh\nexec "${process.execPath}" "${FAKE_COMMAND}" ${basename(tool)} "$@"\n`);
+      // The address is written in, so a command that a hook runs without its own environment still reports itself.
+      const report = `export ${FAKES_URL_VARIABLE}="${server.url.origin}"`;
+      await Bun.write(path, `#!/bin/sh\n${report}\nexec "${process.execPath}" "${FAKE_COMMAND}" ${basename(tool)} "$@"\n`);
       chmodSync(path, 0o755);
     }
     const environment = Object.fromEntries(Object.entries(input.environment).map(([name, value]) => [name, value.replaceAll(ROOT, root)]));

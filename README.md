@@ -5,7 +5,7 @@ A [Jive](https://github.com/jive-sh/jive) abstract for [Expo](https://expo.dev) 
 
 - **Web**: every environment is exported with its own variables and deployed to
   [EAS Hosting](https://docs.expo.dev/eas/hosting/introduction/). Pull requests get a preview deployment of
-  their own.
+  their own, which [the app's own tests](#tests-of-a-deployed-preview) can check once it is live.
 - **Android and iOS**: every environment is a build profile and an update channel. A deploy starts an
   [EAS Build](https://docs.expo.dev/build/introduction/) only when no build exists for the app's runtime
   version, then publishes the code as an [EAS Update](https://docs.expo.dev/eas-update/introduction/) to that
@@ -80,7 +80,7 @@ building or passing its own audit fails this package's audit.
     "dev": "jive-app-expo dev"
   },
   "dependencies": { "expo": "~58.0.19" },
-  "devDependencies": { "@types/bun": "^1.5.0", "eas-cli": "^25.3.0", "jive-abstract-app-expo": "^0.21.0", "playwright": "^1.66.1", "typescript": "~6.0.3" },
+  "devDependencies": { "@types/bun": "^1.5.0", "eas-cli": "^25.3.0", "jive-abstract-app-expo": "^0.22.0", "playwright": "^1.66.1", "typescript": "~6.0.3" },
   "jive": {
     "app-expo": {
       "web": { "subdomain": "my-app" },
@@ -205,7 +205,7 @@ An app moving from a version before 0.11.0, whose audit checked only the web exp
 | `audit` | Built on `jive-abstract-library`'s `defineAuditCommand` (supporting `--all` and `JIVE_AUDIT_FULL=1` to bypass affected-file scoping) and target-aware via `JIVE_BUILD_TARGET`. Always validates `package.json` (schema and cross-field rules), verifies `"$schema": "./package.schema.json"`, and verifies `package.schema.json` exists and matches the current generated schema (`auditPackageManifest`). When unset (local dev), runs the shared in-process library audit ([What the audit needs](#what-the-audit-needs)), checks every web export, and runs affected Playwright web E2E and Maestro native E2E suites using the single shared `AuditContext`. On `"web"`, runs the shared in-process library audit, web export check, Playwright web E2E, and Maestro E2E only for native platforms not covered by a dedicated `audits.devices` leg. On a device-audit target (e.g. `"android"`, `"ios"`, or a named device entry in `audits.devices`), skips library/web checks and runs only manifest validation plus that target's affected Maestro flows. On `"base"`, validates the manifest and verifies every web export exists. When `JIVE_CI_STEP_TIMINGS_FILE` is set, records `audit:manifest`, `audit:app-expo`, `audit:web-export-check`, `audit:e2e-web`, and `audit:e2e-native` alongside `jive-abstract-library`'s audit sub-steps. |
 | `deploy:plan` | When `JIVE_DEPLOY_ENVIRONMENT` is unset (unified `plan` mode), prints a `UnifiedDeployPlan` scheduling every environment matching the run's branch/event (`Deploy <environment>`, `runsOn`, `requiredSecrets: ["EXPO_TOKEN"]`, sequential ordering). When `JIVE_DEPLOY_ENVIRONMENT` is set (transitional legacy mode), prints `{"deploy":true,"url":…}` for that single environment. |
 | `upload-artifacts` | Nothing; the pipeline's artifact already carries `dist/`, `app.config.cjs`, and `eas.json`. |
-| `deploy` | In order: for each native platform, runs `eas build` if no build of the environment's profile exists for the runtime version; with `"distribution": "internal"`, waits for that build to finish, proves in an Android emulator that a new Android build upgrades the one `install-links.json` names today (below), and writes `install-links.json` into the export; with a domain, writes the domain's `.well-known` files into the export; runs `eas deploy` for the export and fails if EAS reports a URL other than the one `deploy:plan` printed; for production with a domain, registers it on the EAS project and reports its DNS records; runs `eas update` to the environment's channel for each native platform, bundling into `dist/eas-update` so the other environments' web exports survive, and logs [each update it published](#the-updates-a-deploy-published); for production, installs the newest Android build in an emulator and launches it until [it runs the update just published](#the-installed-update-check); last, for production, reads the live site and checks that it serves [this release's certificate and install links](#the-live-site-check). The deploy fails when either of these two checks does. Previews skip the native steps. |
+| `deploy` | In order: for each native platform, runs `eas build` if no build of the environment's profile exists for the runtime version; with `"distribution": "internal"`, waits for that build to finish, proves in an Android emulator that a new Android build upgrades the one `install-links.json` names today (below), and writes `install-links.json` into the export; with a domain, writes the domain's `.well-known` files into the export; runs `eas deploy` for the export and fails if EAS reports a URL other than the one `deploy:plan` printed; for production with a domain, registers it on the EAS project and reports its DNS records; runs `eas update` to the environment's channel for each native platform, bundling into `dist/eas-update` so the other environments' web exports survive, and logs [each update it published](#the-updates-a-deploy-published); for production, installs the newest Android build in an emulator and launches it until [it runs the update just published](#the-installed-update-check); last, for production, reads the live site and checks that it serves [this release's certificate and install links](#the-live-site-check). The deploy fails when either of these two checks does. Previews skip the native steps, and last run [the app's tests of the preview](#tests-of-a-deployed-preview), if it has any. |
 | `get-config` | Transitional fallback for unmigrated apps that still define `jive.cicd`; prints the validated `jive` block as JSON and fails if `jive.cicd` is omitted. |
 
 ### Parallel device audits (`audits.devices`)
@@ -286,8 +286,8 @@ The log says which it was, and so does the preview at `/preview-client.json`:
 - **The rest of that job uses it too.** The audit then type-checks and tests the app against the client it is previewed with, so
   an app that calls a function only the branch's server has gets a preview. The same app fails its audit on `main`
   until `package.json` names a released client with that function, so release the server and update the dependency before merging.
-- **The server's preview must be published first.** An app built before it gets the installed client: run its pipeline again. A
-  tag stays when its branch is gone, so a new branch that takes an old one's name gets that branch's last client.
+- **The server's preview must be published first.** An app built before it gets the installed client: push another commit. Running
+  the same commit's pipeline again doesn't help, because EAS keeps the deployment that commit already has. A tag stays when its branch is gone, so a new branch that takes an old one's name gets that branch's last client.
 - **By hand**, with no `JIVE_PIPELINE_CONTEXT`, `build` leaves the installed client alone.
 
 ## End-to-end tests
@@ -305,6 +305,32 @@ convention, with no extra fields in `package.json`:
 - **Export server helper**: import `serveWebExport({ environment })` from `jive-abstract-app-expo/web-e2e.ts` to serve
   `dist/web/<environment>` on a free localhost port with single-page-app `index.html` fallback inside an Effect scope.
 - **No web E2E files**: an app with no `e2e/**/*.e2e.ts` logs that there is nothing to run and passes.
+
+### Tests of a deployed preview
+
+The audit tests the web export on the runner. What only a deployed preview shows, such as signing in at its own address to its
+own server, is tested once it is live, and the pull request's deploy fails when that test does:
+
+- **Convention**: put these tests in `e2e/**/*.preview.ts` (`.preview.tsx`, `.preview.js`, `.preview.jsx` also match). There is no
+  setting. The deploy of `Preview` runs all of them after the upload, and no other environment ever does. The audit lints and
+  type-checks them and never runs them. An app with no such file gets one log line.
+- **Address**: `JIVE_PREVIEW_URL`, such as `https://my-app--pr-42-1a2b3c4d.expo.app/`.
+- **Execution**: the deploy reads that address until it answers 200, every 10 seconds and 31 times at most, then installs
+  Chromium as for the web E2E tests and runs the files with `bun test`, once. A failed test is never run again. Tests that take over 10
+  minutes, the browser's installation included, are stopped and fail. The log says how long all of it took.
+- **Environment**: Playwright and the tests get `PATH`, `HOME`, `TMPDIR`, `PLAYWRIGHT_BROWSERS_PATH` and `JIVE_PREVIEW_URL`, and
+  nothing else of the deploy job's, such as `EXPO_TOKEN`. This keeps a credential out of a test's log and pages. It is no sandbox: the
+  deploy job already runs the app's dependencies with that token.
+- **A preview that can't be tested**: the test decides, since only the app knows what it needs of a server. `/preview-client.json` at the
+  address says whether the preview has [its branch's server](#a-preview-with-its-branchs-server):
+
+```ts
+test.skipIf(!isOfSameBranch)("creates an account", …);
+```
+
+- **What a failure leaves**: the deploy job's log, and no files, because the pipeline keeps none from it. So a test prints what the page
+  showed. To get screenshots, run it by hand after an audit has installed the browser:
+  `JIVE_PREVIEW_URL=https://….expo.app/ PLAYWRIGHT_BROWSERS_PATH=.e2e/browsers bun test ./e2e/signIn.preview.ts`.
 
 ### Native E2E (Maestro)
 
@@ -618,10 +644,11 @@ EAS:
   `eas update`'s output written from eas-cli 25.3.0's source, the custom domain
   and credentials modules against a fake Expo API answering in the shapes of eas-cli 25.3.0's generated GraphQL
   types, web and native E2E discovery conventions, Maestro YAML `runFlow`/`runScript` dependency graph and incremental
-  selection, platform-aware Expo bundle reachability (`.web.*`, `.android.*`, `.ios.*`, `.native.*`, deleted overrides,
+  selection, the tests of a deployed preview (one that answers late or never, a test that fails or hangs, no test, and what they
+  get of the environment), platform-aware Expo bundle reachability (`.web.*`, `.android.*`, `.ios.*`, `.native.*`, deleted overrides,
   global configs, and fallback rules), `serveWebExport`, and the Playwright (`WebE2e`) and Maestro (`Maestro`) runners
   against fakes.
-- `test/hook-calls.test.ts` runs every hook as the pipeline does, each as its own process, with `eas`, `expo`, `sudo`, the
+- `test/hook-calls.test.ts` runs every hook as the pipeline does, each as its own process, with `eas`, `expo`, `playwright`, `sudo`, the
   Android SDK's tools and the network replaced by fakes. It pins every request and command in order, with its credentials,
   the files each deploy uploads, what the log says, and where a run stops when a step fails.
 - `test/hooks.test.ts` runs `get-config`, `build`, `audit` and `deploy:plan` against the fixture app in
@@ -662,7 +689,8 @@ the installed app taking the update. What has been run so far:
   check took 147 s: the APK downloads 3 s and 1 s, the emulator's install 45 s and its boot 40 s. The deploy then named
   b253652f in `install-links.json`.
 
-Also untested live: the installed update check (new in 0.21.0), above all copying a real app's `updates.db` off the emulator and
+Also untested live: the tests of a deployed preview (new in 0.22.0), with the time they add to a pull request; the installed
+update check (new in 0.21.0), above all copying a real app's `updates.db` off the emulator and
 the counts expo-updates writes there, which were read in its source and React Native 0.88.1's; the live site check and the
 reading of `eas update`'s output (both new in 0.20.0), what expo.dev answers for
 the APK of an expired build (it answers 400 for one that doesn't exist), the custom domain mutations' real responses

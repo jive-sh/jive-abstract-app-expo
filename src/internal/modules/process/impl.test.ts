@@ -1,8 +1,8 @@
 import { expect, test as buntest } from "bun:test";
-import { Effect, Layer, Logger, PlatformError, Sink, Stream, pipe } from "effect";
+import { Effect, Layer, Logger, PlatformError, Result, Sink, Stream, pipe } from "effect";
 import { ChildProcessSpawner } from "effect/process";
 import { BunChildProcessSpawner, BunFileSystem, BunPath } from "@effect/platform-bun";
-import { effectTests } from "../../common/test-support.test";
+import { effectTests, failureOf, replaceVariable } from "../../common/test-support.test";
 import { appExpoModules } from "../index";
 import { ProcessImpl } from "./impl";
 
@@ -60,3 +60,47 @@ test("background says so when it can no longer read what a command prints, inste
   );
   expect(logged).toEqual([`Warn Lost the output of emulator -avd x: ${lost.message}`]);
 });
+
+test("runIsolated gives a command the variables it names and none of this process's, which run passes on", function* () {
+  const restore = replaceVariable({ name: "EXPO_TOKEN", value: "expo-token" });
+  const script = { command: "sh", args: ["-c", 'test "$NAMED" = yes && test -z "${EXPO_TOKEN+set}"'], cwd: process.cwd() };
+  const variables = { PATH: "/usr/bin:/bin", NAMED: "yes" };
+  try {
+    const { isolated, inheriting } = yield* pipe(
+      Effect.gen(function* () {
+        const processes = yield* appExpoModules.Process;
+        return {
+          isolated: yield* Effect.result(Effect.gen(() => processes.runIsolated({ ...script, environment: variables }))),
+          inheriting: yield* Effect.result(Effect.gen(() => processes.run({ ...script, env: variables }))),
+        };
+      }),
+      Effect.provide(layer),
+    );
+    expect(Result.isSuccess(isolated)).toBe(true);
+    expect(failureOf(inheriting)).toEndWith("exited with code 1");
+  } finally {
+    restore();
+  }
+});
+
+/** The command is given five seconds to stop, which is Bun's own limit for a test. */
+buntest(
+  "a runIsolated command past its caller's time limit is gone when the caller goes on, even one that ignores SIGTERM",
+  () =>
+    Effect.runPromise(
+      pipe(
+        Effect.gen(function* () {
+          const processes = yield* appExpoModules.Process;
+          const environment = { PATH: "/usr/bin:/bin" };
+          const result = yield* pipe(
+            Effect.gen(() => processes.runIsolated({ command: "sh", args: ["-c", "trap '' TERM; sleep 120"], cwd: process.cwd(), environment })),
+            Effect.timeoutOrElse({ duration: "1 second", orElse: () => Effect.fail("took too long") }),
+            Effect.result,
+          );
+          expect(failureOf(result)).toBe("took too long");
+        }),
+        Effect.provide(layer),
+      ),
+    ),
+  30_000,
+);

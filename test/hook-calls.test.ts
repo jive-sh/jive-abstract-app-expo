@@ -311,6 +311,23 @@ const PREVIEW_DEPLOY: HookInput = {
 const WEB_ONLY: HookInput = { ...PRODUCTION_DEPLOY, files: filesOf(EXAMPLE_CONFIG) };
 const DEPLOY_WEB_ONLY = uploading(deployed("Production", "production", "production-1a2b3c4d", "--prod"), { "index.html": "<title>Production</title>" });
 
+const PREVIEW_URL = "https://my-app--pr-42-1a2b3c4d.expo.app/";
+const READ_PREVIEW = `GET ${PREVIEW_URL} (no authorization)`;
+/** A pull request of a web-only app that has a test of its preview beside one the audit runs. */
+const TESTED_PREVIEW_DEPLOY: HookInput = {
+  ...withCommand(PREVIEW_DEPLOY, "bun test", printed("(pass) signs in\n")),
+  files: { ...filesOf(EXAMPLE_CONFIG), "e2e/app.e2e.ts": "", "e2e/signIn.preview.ts": "" },
+  tools: [...TOOLS, "package/node_modules/.bin/playwright", "bin/bun"],
+  replies: [{ matching: READ_PREVIEW, reply: { status: 200, contentType: "text/html", body: "<title>Preview</title>" } }],
+};
+const decodeVariables = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Record(Schema.String, Schema.String)));
+const decodeArgv = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Array(Schema.String)));
+/** A command of `calls`, its variables read, since a command that is given a new environment gets them in no fixed order. */
+const commandOf = (call: string) => {
+  const end = call.indexOf("] {") + 1;
+  return { argv: decodeArgv(call.slice(0, end)), variables: decodeVariables(call.slice(end)) };
+};
+
 describe("deploy", () => {
   test.concurrent(
     "proves a new Android build, uploads the web app with its files, registers the domain, updates, then checks the update and the live site",
@@ -612,7 +629,56 @@ describe("deploy", () => {
             "index.html": "<title>Preview</title>",
           }),
         ]);
-        expect(run.stderr).toContain("Previews deploy the web app only; native apps update from branch deploys\n");
+        expect(run.stderr).toEndWith(
+          "Previews deploy the web app only; native apps update from branch deploys\nNothing to run against the preview: the app has no e2e/**/*.preview.ts file\n",
+        );
+        expect(run.exitCode).toBe(0);
+      }),
+    TIMEOUT_MS,
+  );
+
+  test.concurrent(
+    "a pull request's preview is tested by the app once it answers, by commands that get no credential of the deploy's",
+    () =>
+      withHookRun(TESTED_PREVIEW_DEPLOY, (run) => {
+        expect(run.calls.slice(0, 2)).toEqual([
+          uploading(deployed("Preview", "preview", "pr-42-1a2b3c4d"), { "index.html": "<title>Preview</title>" }),
+          READ_PREVIEW,
+        ]);
+        // All that the fakes report of their environment, which would include EXPO_TOKEN.
+        const variables = { PLAYWRIGHT_BROWSERS_PATH: "<package>/.e2e/browsers", JIVE_PREVIEW_URL: PREVIEW_URL };
+        expect(run.calls.slice(2).map(commandOf)).toEqual([
+          { argv: ["playwright", "install", "--only-shell", "chromium"], variables },
+          { argv: ["bun", "test", "./e2e/signIn.preview.ts"], variables },
+        ]);
+        expect(run.stderr).toContain(`${PREVIEW_URL} answers after <n> s; running against it:\n  e2e/signIn.preview.ts\n(pass) signs in\n`);
+        expect(run.stderr).toEndWith("No test of the preview failed; reaching it, installing the browser and running them took <n> s\n");
+        expect(run.exitCode).toBe(0);
+      }),
+    TIMEOUT_MS,
+  );
+
+  test.concurrent(
+    "a pull request whose preview fails the app's test fails, with what the test printed, and the test isn't run again",
+    () =>
+      withHookRun(withCommand(TESTED_PREVIEW_DEPLOY, "bun test", { exitCode: 1, stdout: "", stderr: "(fail) signs in\n" }), (run) => {
+        expect(run.calls.slice(2).map((call) => commandOf(call).argv.slice(0, 2))).toEqual([
+          ["playwright", "install"],
+          ["bun", "test"],
+        ]);
+        expect(run.stderr).toEndWith(
+          `(fail) signs in\n✗ The preview is deployed at ${PREVIEW_URL}, but the app's test of it failed: bun test ./e2e/signIn.preview.ts exited with code 1\n`,
+        );
+        expect(run.exitCode).toBe(1);
+      }),
+    TIMEOUT_MS,
+  );
+
+  test.concurrent(
+    "a named environment never runs the tests of a preview",
+    () =>
+      withHookRun({ ...TESTED_PREVIEW_DEPLOY, environment: deployJob("Production") }, (run) => {
+        expect(run.calls).toEqual([DEPLOY_WEB_ONLY]);
         expect(run.exitCode).toBe(0);
       }),
     TIMEOUT_MS,

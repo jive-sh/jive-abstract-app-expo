@@ -1,10 +1,11 @@
 import { describe, expect, test as buntest } from "bun:test";
 import { Effect, FileSystem, Layer, Option, Result, pipe } from "effect";
+import type { EffectGen } from "effective-modules";
 import { resolve } from "node:path";
-import { effectTests } from "../../common/test-support.test";
+import { effectTests, failureOf, replaceVariable } from "../../common/test-support.test";
 import { appExpoModules } from "../index";
 import { ProcessImpl } from "../process/impl";
-import type { ProcessInput } from "../process/interface";
+import type { IsolatedProcessInput, ProcessInput } from "../process/interface";
 import { WebE2eImpl, buildWebE2eArgs } from "./impl";
 
 const test = effectTests(buntest);
@@ -26,6 +27,78 @@ function makeWebE2eLayer(input: {
   });
   return pipe(WebE2eImpl.Layer, Layer.provide(processMock), Layer.provide(Layer.succeed(FileSystem.FileSystem, fs)));
 }
+
+const PREVIEW_URL = "https://my-app--pr-42-1a2b3c4d.expo.app/";
+
+/** Runs one test of a preview, returning how it ended and each command it ran, all of them isolated: the mock has no other. */
+function runningOnPreview(input: { readonly playwrightExists: boolean; readonly failingCommand: string }) {
+  const commands: Array<IsolatedProcessInput> = [];
+  const fileSystem = FileSystem.layerNoop({ exists: () => Effect.succeed(input.playwrightExists) });
+  const processMock = ProcessImpl.mockLayer({
+    *runIsolated(command): EffectGen<void, string> {
+      commands.push(command);
+      if (command.command.endsWith(input.failingCommand)) return yield* Effect.fail("exited with code 1");
+    },
+  });
+  return pipe(
+    Effect.gen(function* () {
+      yield* (yield* appExpoModules.WebE2e).runOnPreview({ files: ["e2e/signIn.preview.ts"], previewUrl: PREVIEW_URL });
+    }),
+    Effect.result,
+    Effect.map((result) => ({ result, commands })),
+    Effect.provide(pipe(WebE2eImpl.Layer, Layer.provide(processMock), Layer.provide(fileSystem))),
+  );
+}
+
+describe("runOnPreview", () => {
+  test("gives Playwright and the tests the preview's address and nothing secret of the deploy's environment", function* () {
+    const deployJob = {
+      PATH: "/bin",
+      HOME: "/home/runner",
+      TMPDIR: "/scratch",
+      PLAYWRIGHT_BROWSERS_PATH: "/browsers",
+      EXPO_TOKEN: "expo-token",
+      ACTIONS_ID_TOKEN_REQUEST_TOKEN: "id-token",
+      JIVE_DEPLOY_ENVIRONMENT: "Preview",
+    };
+    const restores = Object.entries(deployJob).map(([name, value]) => replaceVariable({ name, value }));
+    try {
+      const { result, commands } = yield* runningOnPreview({ playwrightExists: true, failingCommand: "none" });
+      expect(Result.isSuccess(result)).toBe(true);
+      const cwd = process.cwd();
+      const environment = {
+        PATH: "/bin",
+        HOME: "/home/runner",
+        TMPDIR: "/scratch",
+        PLAYWRIGHT_BROWSERS_PATH: "/browsers",
+        JIVE_PREVIEW_URL: PREVIEW_URL,
+      };
+      expect(commands).toEqual([
+        { command: resolve(cwd, "node_modules/.bin/playwright"), args: ["install", "--only-shell", "chromium"], cwd, environment },
+        { command: "bun", args: ["test", "./e2e/signIn.preview.ts"], cwd, environment },
+      ]);
+    } finally {
+      for (const restore of restores) restore();
+    }
+  });
+
+  test("fails when a test fails", function* () {
+    const { result, commands } = yield* runningOnPreview({ playwrightExists: true, failingCommand: "bun" });
+    expect(failureOf(result)).toBe("exited with code 1");
+    expect(commands).toHaveLength(2);
+  });
+
+  test("runs no test when the browser can't be installed, or Playwright isn't", function* () {
+    const withoutBrowser = yield* runningOnPreview({ playwrightExists: true, failingCommand: "playwright" });
+    expect(failureOf(withoutBrowser.result)).toBe("Playwright Chromium installation failed: exited with code 1");
+    expect(withoutBrowser.commands).toHaveLength(1);
+    const withoutPlaywright = yield* runningOnPreview({ playwrightExists: false, failingCommand: "none" });
+    expect(failureOf(withoutPlaywright.result)).toEndWith(
+      'an app with tests of its preview (e2e/**/*.preview.ts) must depend on "playwright" and have its dependencies installed',
+    );
+    expect(withoutPlaywright.commands).toEqual([]);
+  });
+});
 
 describe("WebE2eImpl", () => {
   test("buildWebE2eArgs prefixes each file with ./ for bun test", function* () {

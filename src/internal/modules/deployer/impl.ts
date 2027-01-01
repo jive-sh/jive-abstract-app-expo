@@ -37,6 +37,7 @@ export class DeployerImpl
     appExpoModules.AndroidUpgradeCheck,
     appExpoModules.OverTheAirCheck,
     appExpoModules.LiveSiteCheck,
+    appExpoModules.PreviewTests,
     FileSystem.FileSystem,
   )
   implements IDeployer
@@ -150,6 +151,7 @@ export class DeployerImpl
 
     if (environment === PREVIEW_ENVIRONMENT) {
       if (platforms.length > 0) yield* Effect.log("Previews deploy the web app only; native apps update from branch deploys");
+      yield* this.dependencies.PreviewTests.run({ previewUrl: plan.url });
       return;
     }
     if (!updatesNativeApps) return;

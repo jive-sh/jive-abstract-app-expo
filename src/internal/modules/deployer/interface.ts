@@ -10,7 +10,8 @@ export interface IDeployer {
    * it makes sure the custom domain is registered and reports its DNS records; for a branch environment it then
    * publishes each platform's update and logs it; and for production it then checks, whatever the first of these finds, that the
    * Android build people install runs its update in an emulator, and that the live site serves the
-   * certificate and install links of this release. Fails if EAS serves the web app anywhere but the announced URL.
+   * certificate and install links of this release. For a preview it runs the app's own tests of it, which no other
+   * environment does. Fails if EAS serves the web app anywhere but the announced URL.
    */
   deploy(input: { readonly environment: string; readonly context: PipelineContext }): EffectGen<void, string>;
 }

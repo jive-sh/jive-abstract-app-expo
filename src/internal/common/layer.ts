@@ -15,6 +15,7 @@ import { MaestroImpl } from "../modules/maestro/impl";
 import { OverTheAirCheckImpl } from "../modules/over-the-air-check/impl";
 import { PackageImpl } from "../modules/package/impl";
 import { PreviewClientsImpl } from "../modules/preview-clients/impl";
+import { PreviewTestsImpl } from "../modules/preview-tests/impl";
 import { ProcessImpl } from "../modules/process/impl";
 import { SigningCredentialsImpl } from "../modules/signing-credentials/impl";
 import { SiteFilesImpl } from "../modules/site-files/impl";
@@ -44,6 +45,7 @@ export const layerLive = pipe(
   Layer.provideMerge(AndroidUpgradeCheckImpl.Layer),
   Layer.provideMerge(AndroidSdkImpl.Layer),
   Layer.provideMerge(E2eSelectionImpl.Layer),
+  Layer.provideMerge(PreviewTestsImpl.Layer),
   Layer.provideMerge(WebE2eImpl.Layer),
   Layer.provideMerge(MaestroImpl.Layer),
   Layer.provideMerge(SiteInstallLinksImpl.Layer),

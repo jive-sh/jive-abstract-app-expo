@@ -12,6 +12,7 @@ import type { IMaestro } from "./maestro/interface";
 import type { IOverTheAirCheck } from "./over-the-air-check/interface";
 import type { IPackage } from "./package/interface";
 import type { IPreviewClients } from "./preview-clients/interface";
+import type { IPreviewTests } from "./preview-tests/interface";
 import type { IProcess } from "./process/interface";
 import type { ISigningCredentials } from "./signing-credentials/interface";
 import type { ISiteFiles } from "./site-files/interface";
@@ -35,6 +36,7 @@ export enum AppExpoModules {
   LiveSiteCheck = "LiveSiteCheck",
   E2eSelection = "E2eSelection",
   WebE2e = "WebE2e",
+  PreviewTests = "PreviewTests",
   Maestro = "Maestro",
   Deployer = "Deployer",
 }
@@ -58,6 +60,7 @@ export const appExpoModules = interfaces<
     LiveSiteCheck: ILiveSiteCheck;
     E2eSelection: IE2eSelection;
     WebE2e: IWebE2e;
+    PreviewTests: IPreviewTests;
     Maestro: IMaestro;
     Deployer: IDeployer;
   }

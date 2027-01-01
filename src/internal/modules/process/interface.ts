@@ -9,6 +9,14 @@ export interface ProcessInput {
   readonly env: Readonly<Record<string, string>>;
 }
 
+export interface IsolatedProcessInput {
+  readonly command: string;
+  readonly args: ReadonlyArray<string>;
+  readonly cwd: string;
+  /** The command's whole environment: it inherits nothing, so what it needs of this process's is named here. */
+  readonly environment: Readonly<Record<string, string>>;
+}
+
 export interface ProcessResult {
   readonly exitCode: number;
   readonly stdout: string;
@@ -33,6 +41,11 @@ export interface IProcess {
   output(input: ProcessInput): EffectGen<string, string>;
   /** Runs a command whose output is only for the log, so its stdout is forwarded to stderr as well. */
   run(input: ProcessInput): EffectGen<void, string>;
+  /**
+   * `run` for a command that must not see this process's environment, which in a deploy holds credentials. Interrupting it, as
+   * a caller's time limit does, kills the command with its process group, a few seconds later even if it ignores SIGTERM.
+   */
+  runIsolated(input: IsolatedProcessInput): EffectGen<void, string>;
   /**
    * Starts a long-running command (an emulator) and returns at once, so the caller can watch for it exiting early. Its
    * stdout and stderr both go to this process's stderr. It is killed, with its process group, when the scope closes.

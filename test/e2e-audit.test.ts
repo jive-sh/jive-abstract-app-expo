@@ -105,6 +105,8 @@ function makeExpoRepo(options: { readonly maestroExitCode: number; readonly mayb
     "src/device/index.ts": 'export const device = "native";\n',
     "e2e/a.e2e.ts": 'import { expect, test } from "bun:test";\n\ntest("web a", () => {\n  expect(1).toBe(1);\n});\n',
     "e2e/b.e2e.ts": 'import { expect, test } from "bun:test";\n\ntest("web b", () => {\n  expect(2).toBe(2);\n});\n',
+    // Fails if it is ever run: the audit has no preview to run it against.
+    "e2e/live.preview.ts": 'import { expect, test } from "bun:test";\n\ntest("preview", () => {\n  expect(1).toBe(2);\n});\n',
     "e2e/native/subflows/auth.yaml": 'appId: ${APP_ID}\n---\n- tapOn: "Sign in"\n',
     "e2e/native/login.yaml": "appId: ${APP_ID}\n---\n- launchApp\n- runFlow: subflows/auth.yaml\n",
     "e2e/native/settings.yaml": 'appId: ${APP_ID}\n---\n- launchApp\n- assertVisible: "Settings"\n',

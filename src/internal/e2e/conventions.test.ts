@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { discoverMaestroFlows, discoverWebE2eFiles, isMaestroConfigFile, isMaestroTopLevelFlow, isWebE2eFile } from "./conventions";
+import { discoverMaestroFlows, discoverPreviewTestFiles, discoverWebE2eFiles, isMaestroConfigFile, isMaestroTopLevelFlow, isWebE2eFile } from "./conventions";
 
 describe("web E2E conventions", () => {
   test("discovers e2e/**/*.e2e.{ts,tsx,js,jsx} in sorted order and leaves out support and unit tests", () => {
@@ -14,6 +14,19 @@ describe("web E2E conventions", () => {
     expect(discoverWebE2eFiles(files)).toEqual(["e2e/app.e2e.ts", "e2e/nested/profile.e2e.tsx", "e2e/signIn.e2e.ts"]);
     expect(isWebE2eFile("e2e/support/browser.ts")).toBe(false);
     expect(isWebE2eFile("src/app.e2e.ts")).toBe(false);
+  });
+
+  test("tells the tests of a preview, which a deploy runs, from those the audit runs", () => {
+    const files = [
+      "src/signIn.preview.ts",
+      "e2e/support/preview.ts",
+      "e2e/signIn.preview.ts",
+      "e2e/signIn.e2e.ts",
+      "e2e/nested/pay.preview.tsx",
+      "e2e/support/server/node_modules/library/e2e/own.preview.ts",
+    ];
+    expect(discoverPreviewTestFiles(files)).toEqual(["e2e/nested/pay.preview.tsx", "e2e/signIn.preview.ts"]);
+    expect(discoverWebE2eFiles(files)).toEqual(["e2e/signIn.e2e.ts"]);
   });
 });
 

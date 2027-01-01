@@ -1,9 +1,9 @@
-import { Effect, Record, Scope, Stream, pipe } from "effect";
+import { Duration, Effect, Record, Scope, Stream, pipe } from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import { implementing, type EffectGen } from "effective-modules";
 import { currentEnvironment } from "jive-abstract-library";
 import { appExpoModules } from "../index";
-import type { BackgroundProcess, IProcess, ProcessInput, ProcessResult } from "./interface";
+import type { BackgroundProcess, IProcess, IsolatedProcessInput, ProcessInput, ProcessResult } from "./interface";
 
 /** Child processes inherit this process's environment except GITHUB_TOKEN, which belongs only to pipeline history lookup. */
 const childEnvironment = (overrides: Readonly<Record<string, string>>): Record<string, string> => ({
@@ -11,7 +11,12 @@ const childEnvironment = (overrides: Readonly<Record<string, string>>): Record<s
   ...overrides,
 });
 
-function describe(input: ProcessInput): string {
+const inheriting = ({ command, args, cwd, env }: ProcessInput): IsolatedProcessInput => ({ command, args, cwd, environment: childEnvironment(env) });
+
+/** How long an interrupted `runIsolated` command has to stop by itself. Playwright catches SIGTERM to close its browser, and may not exit. */
+const TIME_TO_STOP = Duration.seconds(5);
+
+function describe(input: Pick<ProcessInput, "command" | "args">): string {
   return [input.command, ...input.args].join(" ");
 }
 
@@ -36,17 +41,22 @@ function failure(input: ProcessInput, result: ProcessResult): string {
 
 export class ProcessImpl extends implementing(appExpoModules.Process).uses(ChildProcessSpawner.ChildProcessSpawner) implements IProcess {
   *result(input: ProcessInput): EffectGen<ProcessResult, string> {
-    return yield* this.spawn(input, { forwardStdout: false });
+    return yield* this.spawn(inheriting(input), { forwardStdout: false, kill: {} });
   }
 
   *output(input: ProcessInput): EffectGen<string, string> {
-    const result = yield* this.spawn(input, { forwardStdout: false });
+    const result = yield* this.spawn(inheriting(input), { forwardStdout: false, kill: {} });
     if (result.exitCode !== 0) return yield* Effect.fail(failure(input, result));
     return result.stdout;
   }
 
   *run(input: ProcessInput): EffectGen<void, string> {
-    const result = yield* this.spawn(input, { forwardStdout: true });
+    const result = yield* this.spawn(inheriting(input), { forwardStdout: true, kill: {} });
+    if (result.exitCode !== 0) return yield* Effect.fail(`${describe(input)} exited with code ${result.exitCode}`);
+  }
+
+  *runIsolated(input: IsolatedProcessInput): EffectGen<void, string> {
+    const result = yield* this.spawn(input, { forwardStdout: true, kill: { forceKillAfter: TIME_TO_STOP } });
     if (result.exitCode !== 0) return yield* Effect.fail(`${describe(input)} exited with code ${result.exitCode}`);
   }
 
@@ -80,18 +90,22 @@ export class ProcessImpl extends implementing(appExpoModules.Process).uses(Child
     };
   }
 
-  private *spawn(input: ProcessInput, options: { readonly forwardStdout: boolean }): EffectGen<ProcessResult, string> {
+  private *spawn(
+    input: IsolatedProcessInput,
+    options: { readonly forwardStdout: boolean; readonly kill: ChildProcess.KillOptions },
+  ): EffectGen<ProcessResult, string> {
     const spawner = this.getDependency(ChildProcessSpawner.ChildProcessSpawner);
     return yield* pipe(
       Effect.gen(function* () {
         const handle = yield* spawner.spawn(
           ChildProcess.make(input.command, [...input.args], {
             cwd: input.cwd,
-            env: childEnvironment(input.env),
+            env: input.environment,
             extendEnv: false,
             stdin: "ignore",
             stdout: "pipe",
             stderr: "pipe",
+            ...options.kill,
           }),
         );
         const [stdout, stderr, exitCode] = yield* Effect.all(

@@ -20,6 +20,7 @@ import { AppExpoModules, appExpoModules } from "../index";
 import { LiveSiteCheckImpl } from "../live-site-check/impl";
 import { OverTheAirCheckImpl } from "../over-the-air-check/impl";
 import { PackageImpl } from "../package/impl";
+import { PreviewTestsImpl } from "../preview-tests/impl";
 import { SigningCredentialsImpl } from "../signing-credentials/impl";
 import { AppleTeam, type AndroidKeystores } from "../signing-credentials/interface";
 import { SiteInstallLinksImpl } from "../site-install-links/impl";
@@ -88,6 +89,8 @@ interface Scenario {
   readonly maybeUpdateProblem: Option.Option<string>;
   /** What the live site serves wrong after the deploy, when it does. */
   readonly maybeLiveSiteProblem: Option.Option<string>;
+  /** Why the app's test of its preview failed, when it did. */
+  readonly maybePreviewProblem: Option.Option<string>;
 }
 
 /** A commit's deploy to production of an app whose first Android build this is, which nothing refuses. */
@@ -106,6 +109,7 @@ const PRODUCTION: Scenario = {
   easReportsUpdates: true,
   maybeUpdateProblem: Option.none(),
   maybeLiveSiteProblem: Option.none(),
+  maybePreviewProblem: Option.none(),
 };
 const STAGING: Scenario = { ...PRODUCTION, environment: "Staging", servedUrl: "https://my-app--staging.expo.app" };
 const PREVIEW: Scenario = { ...PRODUCTION, environment: "Preview", context: pullRequest, servedUrl: "https://my-app--pr-42-1a2b3c4d.expo.app" };
@@ -219,6 +223,12 @@ function deploying(scenario: Scenario) {
       if (Option.isSome(scenario.maybeLiveSiteProblem)) return yield* Effect.fail(scenario.maybeLiveSiteProblem.value);
     },
   });
+  const previewTests = PreviewTestsImpl.mockLayer({
+    *run(request): EffectGen<void, string> {
+      record("testPreview", request);
+      if (Option.isSome(scenario.maybePreviewProblem)) return yield* Effect.fail(scenario.maybePreviewProblem.value);
+    },
+  });
   const pkg = PackageImpl.mockLayer({
     *load(): EffectGen<PackageJson, string> {
       return exampleApp(scenario.app);
@@ -240,7 +250,20 @@ function deploying(scenario: Scenario) {
       pipe(
         DeployerImpl.Layer,
         Layer.provide(
-          Layer.mergeAll(eas, credentials, customDomains, siteInstallLinks, androidSdk, upgradeCheck, overTheAirCheck, liveSiteCheck, fileSystem, pkg, expo),
+          Layer.mergeAll(
+            eas,
+            credentials,
+            customDomains,
+            siteInstallLinks,
+            androidSdk,
+            upgradeCheck,
+            overTheAirCheck,
+            liveSiteCheck,
+            previewTests,
+            fileSystem,
+            pkg,
+            expo,
+          ),
         ),
       ),
     ),
@@ -328,8 +351,19 @@ describe("deploy", () => {
     expect(methods(yield* deploy({ ...PRODUCTION, app: STORE_APP }))).toEqual(["findBuild", "startBuild", "deployWeb", "publishUpdate"]);
   });
 
-  test("a pull request deploys the web app only", function* () {
-    expect(methods(yield* deploy(PREVIEW))).toEqual(["deployWeb"]);
+  test("a pull request deploys the web app only, then tests it at its own address", function* () {
+    const calls = yield* deploy(PREVIEW);
+    expect(methods(calls)).toEqual(["deployWeb", "testPreview"]);
+    expect(inputsOf(calls, "testPreview")).toEqual([{ previewUrl: "https://my-app--pr-42-1a2b3c4d.expo.app/" }]);
+  });
+
+  test("a preview that fails its test fails the deploy", function* () {
+    const { result } = yield* deploying({ ...PREVIEW, maybePreviewProblem: Option.some("nobody can sign in") });
+    expect(failureOf(result)).toBe("nobody can sign in");
+  });
+
+  test("no environment but a preview runs those tests", function* () {
+    for (const scenario of [STAGING, PRODUCTION]) expect(methods(yield* deploy(scenario))).not.toContain("testPreview");
   });
 
   test("fails, before publishing any update, when EAS serves the web app somewhere deploy:plan did not announce", function* () {
@@ -490,7 +524,7 @@ describe("deploy with a custom domain", () => {
       "deployWeb",
       "publishUpdate",
     ]);
-    expect(methods(yield* deploy({ ...PREVIEW, app: withDomain("android") }))).toEqual(["androidKeystores", "writeFile", "deployWeb"]);
+    expect(methods(yield* deploy({ ...PREVIEW, app: withDomain("android") }))).toEqual(["androidKeystores", "writeFile", "deployWeb", "testPreview"]);
   });
 
   test("a file whose signing identity EAS does not hold yet is left out, and everything is still published", function* () {

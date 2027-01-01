@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import { GENERATED_APP_CONFIG_FILE, renderAppConfig } from "../src/internal/linking/app-config";
 import { ABSTRACT_KEY, type NativePlatform } from "../src/internal/public/manifest";
+import { PROCESS_ENV_DECLARATION_FILE } from "../src/internal/variables/process-env-declaration";
 
 /**
  * Makes an app from src/template the way `jive create app expo` does (the template step's encoding, then create's
@@ -138,8 +139,14 @@ describe("an app made from src/template", () => {
     expect(deployPlan.exitCode, deployPlan.output).toBe(0);
     expect(deployPlan.output).toContain('"name":"Deploy Production"');
 
+    // A variable the app reads below, which the build types as a property of process.env.
+    const packageJson = join(APP_DIR, "package.json");
+    const manifestText = readFileSync(packageJson, "utf8");
+    expect(manifestText.split('"variables": {}')).toHaveLength(2);
+    writeFileSync(packageJson, manifestText.replace('"variables": {}', '"variables": { "EXPO_PUBLIC_SERVER_URL": "https://api.example.com" }'));
     const build = run("bun", "run", "jive:cicd:build");
     expect(build.exitCode, build.output).toBe(0);
+    expect(readFileSync(join(APP_DIR, PROCESS_ENV_DECLARATION_FILE), "utf8")).toContain("readonly EXPO_PUBLIC_SERVER_URL: string | undefined;");
     const bundleDir = join(APP_DIR, "dist", "web", "Production", "_expo", "static", "js", "web");
     const bundle = readdirSync(bundleDir)
       .map((file) => readFileSync(join(bundleDir, file), "utf8"))
@@ -147,16 +154,11 @@ describe("an app made from src/template", () => {
     expect(bundle).toContain("An Expo app built with Tamagui and deployed by Jive.");
     expect(bundle).toContain("TamaguiProvider");
 
-    // The one way to read a variable that Expo puts into the app, which the settings a library has would refuse.
+    // The one way to read a variable that Expo puts into the app, with a dot, which passes the library's settings since it is
+    // typed as a property.
     writeFileSync(
       join(APP_DIR, "src", "server.ts"),
-      [
-        'import * as Option from "effect/Option";',
-        'import * as Predicate from "effect/Predicate";',
-        "",
-        "export const maybeServer = Option.liftPredicate(Predicate.isString)(process.env.EXPO_PUBLIC_SERVER_URL);",
-        "",
-      ].join("\n"),
+      ['import * as Option from "effect/Option";', "", "export const maybeServer = Option.fromUndefinedOr(process.env.EXPO_PUBLIC_SERVER_URL);", ""].join("\n"),
     );
     const audit = run("bun", "run", "jive:cicd:audit");
     expect(audit.exitCode, audit.output).toBe(0);

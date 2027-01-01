@@ -9,6 +9,7 @@ expo-env.d.ts
 
 # Generated from package.json by every build (jive-abstract-app-expo).
 eas.json
+expo-public-env.d.ts
 
 # Generated native folders
 /ios

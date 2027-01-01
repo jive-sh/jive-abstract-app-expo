@@ -40,3 +40,4 @@ yarn-error.*
 /ios
 /android
 eas.json
+expo-public-env.d.ts

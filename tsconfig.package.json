@@ -3,11 +3,7 @@
 {
   "extends": "jive-abstract-library/tsconfig.json",
   "compilerOptions": {
-    "lib": ["DOM", "ESNext"],
-    // Expo puts a variable's value into the app only where the code says process.env.EXPO_PUBLIC_NAME, and documents that
-    // process.env["EXPO_PUBLIC_NAME"], which this option asks for, isn't supported
-    // (https://docs.expo.dev/guides/environment-variables/).
-    "noPropertyAccessFromIndexSignature": false
+    "lib": ["DOM", "ESNext"]
   },
   // All of the app's TypeScript, wherever it is: index.ts and the config files beside it, native modules, config plugins, tests.
   "include": ["${configDir}/**/*.ts", "${configDir}/**/*.tsx", "${configDir}/**/*.mts", "${configDir}/**/*.cts"],

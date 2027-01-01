@@ -53,6 +53,7 @@ const EXPO = "package/node_modules/.bin/expo";
 export const TOOLS = [
   EAS,
   EXPO,
+  "bin/jive",
   "bin/sudo",
   "sdk/cmdline-tools/latest/bin/sdkmanager",
   "sdk/cmdline-tools/latest/bin/avdmanager",
@@ -120,6 +121,24 @@ export const COMMANDS: HookInput["commands"] = [
     result: printed("  Package [com.example.app]\n    versionCode=13 minSdk=24\n    firstInstallTime=2026-12-10 06:28:00\n"),
   },
   { matching: "adb shell cat ", result: printed("written-before-the-upgrade\n") },
+  {
+    matching: 'domain-host.zone get --input @<temporary>/input.json input {"id":"example.com"}',
+    result: printed('{"status":"found","resource":{"id":"example.com","name":"example.com","nameServers":["ns1.cloudflare.com"]}}\n'),
+  },
+  { matching: "domain-host.zone get", result: printed('{"status":"missing"}\n') },
+  {
+    matching: 'domain-host.record-set get --input @<temporary>/input.json input {"id":"example.com/app/cname"}',
+    result: printed(
+      '{"status":"found","resource":{"id":"example.com/app/cname","zone":"example.com","name":"app","type":"CNAME","values":["my-app.expo.app"],"ttlSeconds":null}}\n',
+    ),
+  },
+  { matching: "domain-host.record-set get", result: printed('{"status":"missing"}\n') },
+  {
+    matching: "domain-host.record-set create",
+    result: printed(
+      '{"status":"ready","resource":{"id":"example.com/_cf.app/txt","zone":"example.com","name":"_cf.app","type":"TXT","values":["proof"],"ttlSeconds":null}}\n',
+    ),
+  },
 ];
 
 /** The install-links.json the site serves before the deploy, naming the build phones have. */

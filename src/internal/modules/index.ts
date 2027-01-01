@@ -3,10 +3,12 @@ import type { IAndroidSdk } from "./android-sdk/interface";
 import type { IAndroidUpgradeCheck } from "./android-upgrade-check/interface";
 import type { ICustomDomains } from "./custom-domains/interface";
 import type { IDeployer } from "./deployer/interface";
+import type { IDomainHost } from "./domain-host/interface";
 import type { IE2eSelection } from "./e2e-selection/interface";
 import type { IEas } from "./eas/interface";
 import type { IExpo } from "./expo/interface";
 import type { IExpoApi } from "./expo-api/interface";
+import type { IJiveCli } from "./jive-cli/interface";
 import type { ILiveSiteCheck } from "./live-site-check/interface";
 import type { IMaestro } from "./maestro/interface";
 import type { IOverTheAirCheck } from "./over-the-air-check/interface";
@@ -27,6 +29,8 @@ export enum AppExpoModules {
   Eas = "Eas",
   ExpoApi = "ExpoApi",
   CustomDomains = "CustomDomains",
+  JiveCli = "JiveCli",
+  DomainHost = "DomainHost",
   SigningCredentials = "SigningCredentials",
   SiteFiles = "SiteFiles",
   SiteInstallLinks = "SiteInstallLinks",
@@ -51,6 +55,8 @@ export const appExpoModules = interfaces<
     Eas: IEas;
     ExpoApi: IExpoApi;
     CustomDomains: ICustomDomains;
+    JiveCli: IJiveCli;
+    DomainHost: IDomainHost;
     SigningCredentials: ISigningCredentials;
     SiteFiles: ISiteFiles;
     SiteInstallLinks: ISiteInstallLinks;

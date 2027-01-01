@@ -50,6 +50,8 @@ const WITH_AVD = '{"EXPO_TOKEN":"expo-token","ANDROID_AVD_HOME":"<temporary>/avd
 const MESSAGE = `main@${SHA}`;
 const PROJECT_ID = "00000000-0000-0000-0000-000000000001";
 const ran = (argv: ReadonlyArray<string>, variables = TOKEN) => `${JSON.stringify(argv)} ${variables}`;
+const jive = (resource: string, action: string, input: object) =>
+  `${ran(["jive", "org", "example", "on", resource, action, "--input", "@<temporary>/input.json"])} input ${JSON.stringify(input)}`;
 const eas = (...args: ReadonlyArray<string>) => ran(["eas", ...args, "--json", "--non-interactive"]);
 const adb = (...args: ReadonlyArray<string>) => ran(["adb", ...args]);
 
@@ -286,6 +288,13 @@ const SAME_BUILD: HookInput = {
   ),
   updateRecords: [[BUILT_IN, RAN]],
 };
+const DNS_RECONCILE = [
+  jive("domain-host.zone", "get", { id: "app.example.com" }),
+  jive("domain-host.zone", "get", { id: "example.com" }),
+  jive("domain-host.record-set", "get", { id: "example.com/app/cname" }),
+  jive("domain-host.record-set", "get", { id: "example.com/_cf.app/txt" }),
+  jive("domain-host.record-set", "create", { spec: { zone: "example.com", name: "_cf.app", type: "TXT", values: ["proof"] } }),
+];
 const UPDATE_CHECK = [DOWNLOAD_NEWEST, ...PREPARE_EMULATOR, ...BOOT, INSTALL_NEWEST, ...launchAndRead(0)];
 const SAME_BUILD_CALLS = [
   READ_CONFIG,
@@ -297,6 +306,7 @@ const SAME_BUILD_CALLS = [
   DEPLOY_WEB,
   FIND_DOMAIN,
   REGISTER_DOMAIN,
+  ...DNS_RECONCILE,
   ...UPDATES,
   ...UPDATE_CHECK,
   ...LIVE_SITE,
@@ -352,6 +362,7 @@ describe("deploy", () => {
           DEPLOY_WEB,
           FIND_DOMAIN,
           REGISTER_DOMAIN,
+          ...DNS_RECONCILE,
           ...UPDATES,
           DOWNLOAD_NEWEST,
           INSTALL_NEWEST,
@@ -378,9 +389,12 @@ describe("deploy", () => {
             "Wrote dist/web/Production/.well-known/assetlinks.json",
             "Deploying the Production web app as production-1a2b3c4d, served at https://app.example.com/",
             "Deployed deployed; Production is live at https://my-app.expo.app/",
+            "DNS CNAME app.example.com -> my-app.expo.app is already configured in zone example.com (example.com/app/cname)",
+            "Creating DNS TXT _cf.app.example.com -> proof (example.com/_cf.app/txt)",
+            "DNS TXT _cf.app.example.com -> proof is configured (example.com/_cf.app/txt)",
             "Custom domain app.example.com: registered on the EAS project by this deploy.",
             "  Status: setup PENDING, ownership verification PENDING, SSL certificate not reported.",
-            "  DNS records it needs at its DNS provider (1 of 2 not found yet; this deploy does not create them):",
+            "  DNS records EAS checks (1 of 2 not verified by EAS yet; reconciled through domain-host):",
             "    [found  ] CNAME app.example.com -> my-app.expo.app  (routing)",
             "    [missing] TXT   _cf.app.example.com -> proof  (ownership verification)",
             "  EAS reports: waiting for DNS",
@@ -481,6 +495,49 @@ describe("deploy", () => {
         expect(run.stderr).toContain("registered by this deploy, replacing old.example.com (EAS allows one custom domain per project)");
         expect(run.exitCode).toBe(0);
       }),
+    TIMEOUT_MS,
+  );
+
+  test.concurrent(
+    "reconciles custom-domain DNS idempotently when all record sets already match, refuses differing values, and walks suffixes under least-privilege zone grants",
+    async () => {
+      await withHookRun(
+        withCommand(
+          withCommand(
+            SAME_BUILD,
+            'domain-host.zone get --input @<temporary>/input.json input {"id":"app.example.com"}',
+            failing('repository:1 has no grant of "read" on the zone "app.example.com"\n'),
+          ),
+          'domain-host.record-set get --input @<temporary>/input.json input {"id":"example.com/_cf.app/txt"}',
+          printed(
+            '{"status":"found","resource":{"id":"example.com/_cf.app/txt","zone":"example.com","name":"_cf.app","type":"TXT","values":["proof"],"ttlSeconds":null}}\n',
+          ),
+        ),
+        (run) => {
+          const createTxt = jive("domain-host.record-set", "create", { spec: { zone: "example.com", name: "_cf.app", type: "TXT", values: ["proof"] } });
+          expect(callsInOrder(run)).toEqual(SAME_BUILD_CALLS.filter((call) => call !== createTxt));
+          expect(run.stderr).toContain("DNS CNAME app.example.com -> my-app.expo.app is already configured in zone example.com (example.com/app/cname)");
+          expect(run.stderr).toContain("DNS TXT _cf.app.example.com -> proof is already configured in zone example.com (example.com/_cf.app/txt)");
+          expect(run.exitCode).toBe(0);
+        },
+      );
+
+      await withHookRun(
+        withCommand(
+          SAME_BUILD,
+          'domain-host.record-set get --input @<temporary>/input.json input {"id":"example.com/app/cname"}',
+          printed(
+            '{"status":"found","resource":{"id":"example.com/app/cname","zone":"example.com","name":"app","type":"CNAME","values":["old.expo.app"],"ttlSeconds":null}}\n',
+          ),
+        ),
+        (run) => {
+          expect(callsInOrder(run)).toEqual(SAME_BUILD_CALLS.slice(0, 12));
+          expect(run.stderr).toContain('DNS record set "example.com/app/cname" has different values. Release it through the product that owns it');
+          expect(run.stderr).not.toContain("is configured (example.com/app/cname)");
+          expect(run.exitCode).not.toBe(0);
+        },
+      );
+    },
     TIMEOUT_MS,
   );
 
@@ -965,9 +1022,49 @@ const failures: ReadonlyArray<{ readonly name: string; readonly input: HookInput
     problem: `EAS refused to register app.example.com as the custom domain of project ${PROJECT_ID}: Upgrade your plan. Custom domains need a paid EAS plan on the account that owns the project (https://expo.dev/pricing), and the EXPO_TOKEN's role must be allowed to change the project's hosting settings.`,
   },
   {
+    name: "domain-host refuses to read a DNS record set",
+    input: withCommand(
+      SAME_BUILD,
+      'domain-host.record-set get --input @<temporary>/input.json input {"id":"example.com/app/cname"}',
+      failing('repository:1 has no grant of "read" on the recordSet "example.com/app/cname"\n'),
+    ),
+    calls: SAME_BUILD_CALLS.slice(0, 12),
+    problem:
+      'Cannot read DNS record set "example.com/app/cname" in example\'s domain-host (domain-host.record-set get requires the "read" permission on "example.com/app/cname"): jive org example on domain-host.record-set get exited with code 1: repository:1 has no grant of "read" on the recordSet "example.com/app/cname"',
+  },
+  {
+    name: "domain-host refuses to create a missing DNS record set",
+    input: withCommand(
+      SAME_BUILD,
+      "domain-host.record-set create",
+      failing('repository:1 has no grant of "write" on the recordSet "example.com/_cf.app/txt"\n'),
+    ),
+    calls: SAME_BUILD_CALLS.slice(0, 14),
+    problem:
+      'Cannot create DNS TXT record set "example.com/_cf.app/txt" -> [proof] (domain-host.record-set create requires the "write" permission on "example.com/_cf.app/txt"): jive org example on domain-host.record-set create exited with code 1: repository:1 has no grant of "write" on the recordSet "example.com/_cf.app/txt"',
+  },
+  {
+    name: "domain-host rejects a conflicting CNAME record set",
+    input: withCommand(
+      withCommand(
+        SAME_BUILD,
+        'domain-host.record-set get --input @<temporary>/input.json input {"id":"example.com/app/cname"}',
+        printed('{"status":"missing"}\n'),
+      ),
+      "domain-host.record-set create",
+      failing('cannot set CNAME record set for "app.example.com": conflicting A record already exists at "app.example.com"\n'),
+    ),
+    calls: [
+      ...SAME_BUILD_CALLS.slice(0, 13),
+      jive("domain-host.record-set", "create", { spec: { zone: "example.com", name: "app", type: "CNAME", values: ["my-app.expo.app"] } }),
+    ],
+    problem:
+      'Cannot create DNS CNAME record set "example.com/app/cname" -> [my-app.expo.app] (domain-host.record-set create requires the "write" permission on "example.com/app/cname"): jive org example on domain-host.record-set create exited with code 1: cannot set CNAME record set for "app.example.com": conflicting A record already exists at "app.example.com"',
+  },
+  {
     name: "EAS refuses the first platform's update",
     input: withCommand(SAME_BUILD, "eas update", failing("No channel\n")),
-    calls: SAME_BUILD_CALLS.slice(0, 10),
+    calls: SAME_BUILD_CALLS.slice(0, 15),
     problem: `eas update --platform android --channel production --environment production --message ${MESSAGE} --input-dir dist/eas-update --json --non-interactive exited with code 1:\nNo channel`,
   },
 ];

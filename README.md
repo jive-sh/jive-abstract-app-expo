@@ -12,9 +12,10 @@ A [Jive](https://github.com/jive-sh/jive) abstract for [Expo](https://expo.dev) 
   environment's channel. A production release fails unless its newest Android build, installed in an emulator, takes
   that update.
 - **Domain**: with `domain` set, the production deploy registers it on the EAS project and
-  prints the DNS records it needs. With native platforms on, the domain also opens the Android and iOS apps:
-  the build configures App Links and universal links, and every web export serves the files that prove the
-  domain belongs to the apps. The app's own code and Expo config hold no linking setup.
+  idempotently reconciles the DNS records it needs through the organization's `domain-host` connector
+  (`domain-host.zone` and least-privilege `domain-host.recordSet`). With native platforms on, the domain also opens the
+  Android and iOS apps: the build configures App Links and universal links, and every web export serves the files that
+  prove the domain belongs to the apps. The app's own code and Expo config hold no linking setup.
 
 Its CLI is `jive-app-expo`, so the target command for a new app is `jive create app expo`.
 
@@ -80,7 +81,7 @@ building or passing its own audit fails this package's audit.
     "dev": "jive-app-expo dev"
   },
   "dependencies": { "expo": "~58.0.19" },
-  "devDependencies": { "@types/bun": "^1.5.0", "eas-cli": "^25.3.0", "jive-abstract-app-expo": "^0.23.0", "playwright": "^1.66.1", "typescript": "~6.0.3" },
+  "devDependencies": { "@types/bun": "^1.5.0", "eas-cli": "^25.3.0", "jive-abstract-app-expo": "^0.24.0", "playwright": "^1.66.1", "typescript": "~6.0.3" },
   "jive": {
     "app-expo": {
       "web": { "subdomain": "my-app" },
@@ -215,7 +216,7 @@ An app moving from a version before 0.23.0 does three things:
 | `audit` | Built on `jive-abstract-library`'s `defineAuditCommand` (supporting `--all` and `JIVE_AUDIT_FULL=1` to bypass affected-file scoping) and target-aware via `JIVE_BUILD_TARGET`. Always validates `package.json` (schema and cross-field rules), verifies `"$schema": "./package.schema.json"`, and verifies `package.schema.json` exists and matches the current generated schema (`auditPackageManifest`). When unset (local dev), runs the shared in-process library audit ([What the audit needs](#what-the-audit-needs)), checks every web export, and runs affected Playwright web E2E and Maestro native E2E suites using the single shared `AuditContext`. On `"web"`, runs the shared in-process library audit, web export check, Playwright web E2E, and Maestro E2E only for native platforms not covered by a dedicated `audits.devices` leg. On a device-audit target (e.g. `"android"`, `"ios"`, or a named device entry in `audits.devices`), skips library/web checks and runs only manifest validation plus that target's affected Maestro flows. On `"base"`, validates the manifest and verifies every web export exists. When `JIVE_CI_STEP_TIMINGS_FILE` is set, records `audit:manifest`, `audit:app-expo`, `audit:web-export-check`, `audit:e2e-web`, and `audit:e2e-native` alongside `jive-abstract-library`'s audit sub-steps. |
 | `deploy:plan` | When `JIVE_DEPLOY_ENVIRONMENT` is unset (unified `plan` mode), prints a `UnifiedDeployPlan` scheduling every environment matching the run's branch/event (`Deploy <environment>`, `runsOn`, `requiredSecrets: ["EXPO_TOKEN"]`, sequential ordering). When `JIVE_DEPLOY_ENVIRONMENT` is set (transitional legacy mode), prints `{"deploy":true,"url":…}` for that single environment. |
 | `upload-artifacts` | Nothing; the pipeline's artifact already carries `dist/`, `app.config.cjs`, and `eas.json`. |
-| `deploy` | In order: for each native platform, runs `eas build` if no build of the environment's profile exists for the runtime version; with `"distribution": "internal"`, waits for that build to finish, proves in an Android emulator that a new Android build upgrades the one `install-links.json` names today (below), and writes `install-links.json` into the export; with a domain, writes the domain's `.well-known` files into the export; runs `eas deploy` for the export and fails if EAS reports a URL other than the one `deploy:plan` printed; for production with a domain, registers it on the EAS project and reports its DNS records; runs `eas update` to the environment's channel for each native platform, bundling into `dist/eas-update` so the other environments' web exports survive, and logs [each update it published](#the-updates-a-deploy-published); for production, installs the newest Android build in an emulator and launches it until [it runs the update just published](#the-installed-update-check); last, for production, reads the live site and checks that it serves [this release's certificate and install links](#the-live-site-check). The deploy fails when either of these two checks does. Previews skip the native steps, and last run [the app's tests of the preview](#tests-of-a-deployed-preview), if it has any. |
+| `deploy` | In order: for each native platform, runs `eas build` if no build of the environment's profile exists for the runtime version; with `"distribution": "internal"`, waits for that build to finish, proves in an Android emulator that a new Android build upgrades the one `install-links.json` names today (below), and writes `install-links.json` into the export; with a domain, writes the domain's `.well-known` files into the export; runs `eas deploy` for the export and fails if EAS reports a URL other than the one `deploy:plan` printed; for production with a domain, registers it on the EAS project, idempotently reconciles its DNS record sets through the organization's `domain-host` connector (`domain-host.zone` + `domain-host.recordSet`), and reports its status; runs `eas update` to the environment's channel for each native platform, bundling into `dist/eas-update` so the other environments' web exports survive, and logs [each update it published](#the-updates-a-deploy-published); for production, installs the newest Android build in an emulator and launches it until [it runs the update just published](#the-installed-update-check); last, for production, reads the live site and checks that it serves [this release's certificate and install links](#the-live-site-check). The deploy fails when DNS reconciliation or either of these two checks does. Previews skip the native steps, and last run [the app's tests of the preview](#tests-of-a-deployed-preview), if it has any. |
 | `get-config` | Transitional fallback for unmigrated apps that still define `jive.cicd`; prints the validated `jive` block as JSON and fails if `jive.cicd` is omitted. |
 
 ### Parallel device audits (`audits.devices`)
@@ -403,26 +404,36 @@ the audit reuses `jive-abstract-library`'s pipeline history and git diff:
 Set `"domain": "app.example.com"` and nothing else. With `"domain": null` none of this runs. EAS calls a domain
 registered on a project a custom domain; that is what the deploy registers.
 
-**Registering the domain.** Each production deploy reads the EAS project's custom domain through Expo's
-GraphQL API and registers `domain` only if it is missing. EAS holds one per project, so a different
-hostname registered there (by the dashboard or an earlier `domain`) is removed first. An already
-registered domain is only checked again. Then the deploy log lists every DNS record the domain needs, whether
-EAS found each one, and EAS's verification and SSL status:
+**Registering the domain and reconciling DNS.** Each production deploy reads the EAS project's custom domain through
+Expo's GraphQL API and registers `domain` only if it is missing. EAS holds one per project, so a different hostname
+registered there (by the dashboard or an earlier `domain`) is removed first. An already registered domain is only checked
+again. Next, the deploy idempotently reconciles every DNS record EAS requires (routing `CNAME`, ownership verification
+`TXT`, and certificate validation / DCV delegation `CNAME`) through the organization's `domain-host` connector
+(`jive org <owner> on domain-host.zone` and `jive org <owner> on domain-host.record-set`, without holding DNS credentials):
+
+- Resolves the owning zone by walking domain suffixes most-specific first via `domain-host.zone get` so the deploy job
+  needs only a least-privilege `read` grant on the target `<zone>` (never wildcard `*` zone listing).
+- Reconciles each required RRset under its canonical lowercase `<zone>/<relativeName>/<type>` ID (using `@` for the
+  zone apex). The deploy reads every required set with `domain-host.record-set get` before creating missing sets
+  with `domain-host.record-set create`. Matching sets stay unchanged. If any values differ, the deploy stops before
+  creating records. Release the conflicting set through the product that owns it, then deploy again.
+
+Then the deploy log lists every DNS record EAS checks, whether EAS has verified each one yet, and EAS's verification and
+SSL status:
 
 ```text
 Custom domain app.example.com: registered on the EAS project by this deploy.
   Status: setup PENDING, ownership verification PENDING, SSL certificate not reported.
-  DNS records it needs at its DNS provider (1 of 2 not found yet; this deploy does not create them):
+  DNS records EAS checks (1 of 2 not verified by EAS yet; reconciled through domain-host):
     [found  ] CNAME app.example.com -> my-app.expo.app  (routing)
     [missing] TXT   _cf-custom-hostname.app.example.com -> …  (ownership verification)
   https://app.example.com/ serves production once every record is found and the status is ACTIVE; the next deploy checks again.
 ```
 
-Creating the records is yours, at your DNS provider. A missing record logs a warning and the deploy still
-succeeds, since the records can only be created after the first deploy prints them; each later deploy reports
-the status again. Custom domains need a paid EAS plan ([pricing](https://expo.dev/pricing)); on a free plan
-the production deploy fails with EAS's refusal and that requirement. Setting `domain` back to null leaves
-the registered domain in place.
+Once DNS records have been reconciled, EAS may still report them unverified until DNS propagates and EAS rechecks; that
+logs a warning and the deploy still succeeds so the next deploy checks again. Custom domains need a paid EAS plan
+([pricing](https://expo.dev/pricing)); on a free plan the production deploy fails with EAS's refusal and that
+requirement. Setting `domain` back to null leaves the registered domain in place.
 
 **Universal links and App Links.** With native platforms on, `build` writes `app.config.cjs`. Expo evaluates
 it over your `app.json` and appends, for each platform built:
@@ -615,7 +626,17 @@ What it doesn't prove:
 - **The domain belongs to the app, not to an environment.** `domain` is set once and always
   serves production; the other environments stay on `expo.app` aliases. EAS's registration accepts an alias
   name, so per-environment domains are possible later, but the manifest has no field for them.
-- **DNS records are not created.** The deploy prints them; creating them waits on a DNS connector.
+- **Custom-domain DNS reconciliation uses least-privilege `domain-host.recordSet` grants.** Reconciling a custom
+  domain requires a `domain-host` connector implementing `jive-resource-provider-domain-host` 0.4.0 or later (such as
+  `jive-connector-cloudflare` 0.10.0+). Production deploys need `read` on `domain-host.zone` `<zone>` and `read`/`write`
+  on each required `domain-host.recordSet` `<zone>/<relativeName>/<type>` (never broad `domain-host.record` wildcard
+  grants). The CLI and the organization's connector catalog must support the generated `domain-host.record-set`
+  name from [Jive #53](https://github.com/jive-sh/jive/issues/53) before this version can deploy custom domains.
+  The provider and its grants use `domain-host.recordSet`.
+- **Avoid concurrent DNS changes to the same record set.** The Cloudflare connector's
+  [create operation](https://github.com/jive-sh/jive-connector-cloudflare/blob/7443c1c6d38ae5ee95e4edcbdfc25f560b9cea86/src/component/cloudflare/recordSets.ts#L491-L518)
+  can replace values another product adds between the deploy's read and create. The provider does not expose
+  product ownership or a conditional create.
 - **The custom domain API is undocumented.** Expo documents only the dashboard
   ([custom domain](https://docs.expo.dev/eas/hosting/custom-domain/)); this abstract calls the mutations
   the dashboard uses, all of them in `src/internal/modules/custom-domains`, so a change on Expo's side is

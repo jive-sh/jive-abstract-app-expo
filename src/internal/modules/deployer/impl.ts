@@ -1,7 +1,8 @@
-import { Array as Arr, Effect, FileSystem, Option, Scope, pipe } from "effect";
+import { Array as Arr, Effect, FileSystem, Option, Result, Scope, pipe } from "effect";
 import { effunct, implementing, type EffectGen } from "effective-modules";
 import type { PipelineContext } from "jive-abstract-library";
 import { dirname, join } from "node:path";
+import { selectDeployEnvironments } from "../../common/build-target";
 import { webExportDir } from "../../common/web-export";
 import { describeCustomDomain } from "../../hosting/custom-domain-report";
 import { environmentSettings, planWebDeployment, productionExpoAppUrl } from "../../hosting/web-target";
@@ -18,6 +19,9 @@ import {
 } from "../../native/install-links";
 import { ABSTRACT_KEY, PREVIEW_ENVIRONMENT, type AppExpoConfig, type NativePlatform } from "../../public/manifest";
 import type { SharedEmulator } from "../android-sdk/interface";
+import type { CustomDomain, DnsRecord } from "../custom-domains/interface";
+import { recordSetId } from "../domain-host/impl";
+import type { DnsZone } from "../domain-host/interface";
 import type { NativeBuild, PublishedUpdate } from "../eas/interface";
 import type { AppConfig } from "../expo/interface";
 import { appExpoModules } from "../index";
@@ -25,12 +29,110 @@ import type { AndroidSigning, LiveSite } from "../live-site-check/interface";
 import { AppleTeam } from "../signing-credentials/interface";
 import type { IDeployer } from "./interface";
 
+/** Normalizes a DNS hostname for case-insensitive comparison without trailing dots. */
+export function normalizeDnsName(name: string): string {
+  return name.trim().toLowerCase().replace(/\.+$/, "");
+}
+
+/**
+ * Relative DNS record name for `domain` inside `zone` (`"@"` when `domain` is the zone apex, otherwise the lowercase
+ * prefix stripped of `.${normalizedZone}`).
+ */
+export function relativeDnsNameInZone(domain: string, zone: string): string {
+  const normalizedZone = normalizeDnsName(zone);
+  const normalizedDomain = normalizeDnsName(domain);
+  if (normalizedDomain === "" || normalizedDomain === "@" || normalizedDomain === normalizedZone) return "@";
+  const suffix = `.${normalizedZone}`;
+  if (normalizedDomain.endsWith(suffix)) return normalizedDomain.slice(0, -suffix.length);
+  return normalizedDomain;
+}
+
+/**
+ * Candidate DNS zone names for `domain`, ordered most-specific first (e.g. `"app.example.com"` ->
+ * `["app.example.com", "example.com"]`), stopping at 2-label parent zones. Walking suffixes via `domain-host.zone get`
+ * lets deploy jobs hold a least-privilege grant scoped strictly to the target zone rather than a wildcard `*`
+ * zone-list grant.
+ */
+export function candidateZonesFor(domain: string): ReadonlyArray<string> {
+  const labels = normalizeDnsName(domain)
+    .split(".")
+    .filter((label) => label.length > 0);
+  const candidates: Array<string> = [];
+  for (let start = 0; start <= labels.length - 2; start += 1) {
+    candidates.push(labels.slice(start).join("."));
+  }
+  return candidates;
+}
+
+/** Normalizes one DNS record value for comparison according to its record type. */
+export function normalizeDnsValue(type: string, value: string): string {
+  const upperType = type.trim().toUpperCase();
+  if (upperType === "CNAME" || upperType === "NS") return normalizeDnsName(value);
+  if (upperType === "AAAA") return value.trim().toLowerCase();
+  return value.trim();
+}
+
+/** Whether an existing record set's values already match the desired RRset values (order-independent). */
+export function recordSetValuesMatch(type: string, existingValues: ReadonlyArray<string>, desiredValues: ReadonlyArray<string>): boolean {
+  if (existingValues.length !== desiredValues.length) return false;
+  const existingSet = new Set(existingValues.map((value) => normalizeDnsValue(type, value)));
+  const desiredSet = new Set(desiredValues.map((value) => normalizeDnsValue(type, value)));
+  if (existingSet.size !== desiredSet.size) return false;
+  for (const value of desiredSet) {
+    if (!existingSet.has(value)) return false;
+  }
+  return true;
+}
+
+export interface DesiredRecordSet {
+  readonly id: string;
+  readonly zone: string;
+  readonly name: string;
+  readonly fqdn: string;
+  readonly type: string;
+  readonly values: ReadonlyArray<string>;
+}
+
+/**
+ * Groups the DNS records EAS requires for a custom domain into canonical `<zone>/<relativeName>/<type>` record sets,
+ * deduplicating identical values and failing if any record has an empty value or multiple conflicting CNAME targets.
+ */
+export function desiredRecordSets(zoneName: string, records: ReadonlyArray<DnsRecord>): Result.Result<ReadonlyArray<DesiredRecordSet>, string> {
+  const normalizedZone = normalizeDnsName(zoneName);
+  const byId = new Map<string, { readonly id: string; readonly name: string; readonly fqdn: string; readonly type: string; readonly values: Array<string> }>();
+  for (const record of records) {
+    const type = record.type.trim().toUpperCase();
+    const name = relativeDnsNameInZone(record.name, zoneName);
+    const id = recordSetId({ zone: zoneName, name, type });
+    const value = normalizeDnsValue(type, record.content);
+    if (value === "") return Result.fail(`DNS ${type} record set "${id}" has an empty target value`);
+    const fqdn = name === "@" ? normalizedZone : `${name}.${normalizedZone}`;
+    const maybeExisting = Option.fromUndefinedOr(byId.get(id));
+    if (Option.isSome(maybeExisting)) {
+      if (!maybeExisting.value.values.includes(value)) maybeExisting.value.values.push(value);
+    } else {
+      byId.set(id, { id, name, fqdn, type, values: [value] });
+    }
+  }
+  const result: Array<DesiredRecordSet> = [];
+  for (const entry of byId.values()) {
+    if (entry.type === "CNAME" && entry.values.length > 1) {
+      return Result.fail(`DNS CNAME record set "${entry.id}" has multiple conflicting target values: [${entry.values.join(", ")}]`);
+    }
+    result.push({ id: entry.id, zone: zoneName, name: entry.name, fqdn: entry.fqdn, type: entry.type, values: entry.values });
+  }
+  return Result.succeed(result);
+}
+
+const formatRecordValues = (values: ReadonlyArray<string>): string => (values.length === 1 ? Option.getOrThrow(Arr.head(values)) : `[${values.join(", ")}]`);
+
 export class DeployerImpl
   extends implementing(appExpoModules.Deployer).uses(
     appExpoModules.Package,
     appExpoModules.Expo,
     appExpoModules.Eas,
     appExpoModules.CustomDomains,
+    appExpoModules.DomainHost,
     appExpoModules.SigningCredentials,
     appExpoModules.SiteInstallLinks,
     appExpoModules.AndroidSdk,
@@ -49,13 +151,20 @@ export class DeployerImpl
   private *deployInScope(input: { readonly environment: string; readonly context: PipelineContext }): EffectGen<void, string, Scope.Scope> {
     const { environment, context } = input;
     const { Package, Expo, Eas } = this.dependencies;
-    const config = (yield* Package.load()).jive[ABSTRACT_KEY];
+    const { jive } = yield* Package.load();
+    const config = jive[ABSTRACT_KEY];
     const maybePlan = planWebDeployment({ config, environment, context });
     const maybeSettings = environmentSettings(config, environment);
     if (Option.isNone(maybePlan) || Option.isNone(maybeSettings)) {
       return yield* Effect.fail(`"${environment}" is not an environment this package deploys`);
     }
     const plan = maybePlan.value;
+    if (plan.promotion._tag === "Production" && Option.isSome(config.domain)) {
+      const authorized = selectDeployEnvironments({ config, maybeCicd: jive.cicd, context });
+      if (!authorized.includes(environment)) {
+        return yield* Effect.fail(`Cannot deploy ${config.domain.value} from this run. Use a branch configured to deploy ${environment}.`);
+      }
+    }
     const settings = maybeSettings.value;
     const message = `${context.sourceBranch}@${context.sourceCommitSha}`;
     const { platforms } = config.native;
@@ -139,12 +248,17 @@ export class DeployerImpl
     }
     yield* Effect.log(`Deployed ${deployment.identifier}; ${environment} is live at ${servedAt}`);
 
-    // Where people reach production now: at its domain only once EAS has set that up, which needs DNS records this
-    // deploy doesn't create.
+    // Where people reach production now: at its domain once EAS reports it ACTIVE. Each deploy reconciles the DNS
+    // records EAS needs through the organization's domain-host connector (domain-host.recordSet) before reporting status.
     let siteUrl = servedAt;
     if (Option.isSome(config.domain) && plan.promotion._tag === "Production" && Option.isSome(maybeAppConfig)) {
       const projectId = yield* this.projectId(maybeAppConfig.value);
-      const report = describeCustomDomain(yield* this.dependencies.CustomDomains.ensure({ projectId, hostname: config.domain.value }));
+      const customDomain = yield* this.dependencies.CustomDomains.ensure({ projectId, hostname: config.domain.value });
+      if (normalizeDnsName(customDomain.domain.hostname) !== normalizeDnsName(config.domain.value)) {
+        return yield* Effect.fail(`EAS returned ${customDomain.domain.hostname} for ${config.domain.value}. Check the project's custom domain.`);
+      }
+      yield* this.reconcileCustomDomainDns({ organization: context.repository.owner.toLowerCase(), domain: customDomain.domain });
+      const report = describeCustomDomain(customDomain);
       yield* report.ready ? Effect.log(report.text) : Effect.logWarning(report.text);
       if (report.active) siteUrl = plan.url;
     }
@@ -179,6 +293,85 @@ export class DeployerImpl
     const siteProven = yield* Effect.result(effunct(() => this.proveLiveSite({ siteUrl, announcedUrl: plan.url, maybeAndroidSigning, installLinks }))());
     const problems = Arr.getFailures([updatesProven, siteProven]);
     if (problems.length > 0) return yield* Effect.fail(problems.join("\n"));
+  }
+
+  /**
+   * Idempotently reconciles every DNS record set required by EAS for `domain` through `domain-host.zone` and
+   * least-privilege `domain-host.recordSet` (`<zone>/<relativeName>/<type>`). Fails hard on missing zones,
+   * permission refusals, or provider conflicts.
+   */
+  private *reconcileCustomDomainDns(input: { readonly organization: string; readonly domain: CustomDomain }): EffectGen<void, string> {
+    const { DomainHost } = this.dependencies;
+    const { organization, domain } = input;
+    const host = normalizeDnsName(domain.hostname);
+    for (const record of domain.records) {
+      const owner = normalizeDnsName(record.name);
+      const matches = owner === host || (record.purpose !== "routing" && owner.endsWith(`.${host}`));
+      if (!matches) {
+        return yield* Effect.fail(`EAS returned a ${record.purpose} record for "${record.name}" outside ${host}. Check the project's custom domain.`);
+      }
+    }
+    const zone = yield* this.resolveZone(organization, domain.hostname);
+    const desired = yield* Effect.fromResult(desiredRecordSets(zone.name, domain.records));
+    // A grant applies to the whole record set. The provider cannot tell us which product owns a conflicting value.
+    const missing: Array<DesiredRecordSet> = [];
+    for (const target of desired) {
+      const maybeExisting = yield* DomainHost.getRecordSet(organization, target.id);
+      if (Option.isNone(maybeExisting)) {
+        missing.push(target);
+        continue;
+      }
+      if (!recordSetValuesMatch(target.type, maybeExisting.value.values, target.values)) {
+        return yield* Effect.fail(`DNS record set "${target.id}" has different values. Release it through the product that owns it before deploying again.`);
+      }
+      yield* Effect.log(`DNS ${target.type} ${target.fqdn} -> ${formatRecordValues(target.values)} is already configured in zone ${zone.name} (${target.id})`);
+    }
+    for (const target of missing) {
+      const renderedValues = formatRecordValues(target.values);
+      yield* Effect.log(`Creating DNS ${target.type} ${target.fqdn} -> ${renderedValues} (${target.id})`);
+      const created = yield* DomainHost.createRecordSet(organization, { zone: zone.name, name: target.name, type: target.type, values: target.values });
+      if (!recordSetValuesMatch(target.type, created.values, target.values)) {
+        return yield* Effect.fail(`The DNS host returned different values for "${target.id}". Check the record set before deploying again.`);
+      }
+      yield* Effect.log(`DNS ${target.type} ${target.fqdn} -> ${renderedValues} is configured (${target.id})`);
+    }
+  }
+
+  /**
+   * Walks domain suffixes most-specific first via `domain-host.zone get` so a least-privilege grant on the owning zone
+   * (e.g. `jive.sh`) succeeds even when narrower sub-zone probes (e.g. `app.jive.sh`) are refused or missing. Fails
+   * hard with the collected refusal(s) when no candidate zone resolves.
+   */
+  private *resolveZone(organization: string, domain: string): EffectGen<DnsZone, string> {
+    const { DomainHost } = this.dependencies;
+    const candidates = candidateZonesFor(domain);
+    const refusals: Array<string> = [];
+    for (const candidate of candidates) {
+      const attempt = yield* Effect.result(
+        Effect.gen(function* () {
+          return yield* DomainHost.getZone(organization, candidate);
+        }),
+      );
+      if (Result.isFailure(attempt)) {
+        refusals.push(attempt.failure);
+        continue;
+      }
+      if (Option.isSome(attempt.success)) {
+        const zone = attempt.success.value;
+        if (zone.id !== candidate || normalizeDnsName(zone.name) !== candidate) {
+          return yield* Effect.fail(`The DNS host returned zone "${zone.name}" for "${candidate}". Check the organization's domain host connection.`);
+        }
+        return zone;
+      }
+    }
+    if (refusals.length > 0) {
+      return yield* Effect.fail(
+        `Cannot resolve DNS zone for "${domain}" in ${organization}'s domain-host (checked ${candidates.join(", ")}): ${refusals.join("; ")}`,
+      );
+    }
+    return yield* Effect.fail(
+      `No DNS zone matching "${domain}" was found in ${organization}'s domain-host (checked ${candidates.join(", ")}). Ensure the zone exists in ${organization}'s domain-host connector and is within its reach.`,
+    );
   }
 
   /** Checks what the live site serves, for an app whose phones read anything from it. */

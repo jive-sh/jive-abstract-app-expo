@@ -6,10 +6,12 @@ import { AndroidSdkImpl } from "../modules/android-sdk/impl";
 import { AndroidUpgradeCheckImpl } from "../modules/android-upgrade-check/impl";
 import { CustomDomainsImpl } from "../modules/custom-domains/impl";
 import { DeployerImpl } from "../modules/deployer/impl";
+import { DomainHostImpl } from "../modules/domain-host/impl";
 import { E2eSelectionImpl } from "../modules/e2e-selection/impl";
 import { EasImpl } from "../modules/eas/impl";
 import { ExpoImpl } from "../modules/expo/impl";
 import { ExpoApiImpl } from "../modules/expo-api/impl";
+import { JiveCliImpl } from "../modules/jive-cli/impl";
 import { LiveSiteCheckImpl } from "../modules/live-site-check/impl";
 import { MaestroImpl } from "../modules/maestro/impl";
 import { OverTheAirCheckImpl } from "../modules/over-the-air-check/impl";
@@ -37,6 +39,8 @@ const libraryLayers = pipe(
   Layer.provideMerge(baseLayers),
 );
 
+const customDomainLayers = pipe(CustomDomainsImpl.Layer, Layer.provideMerge(DomainHostImpl.Layer), Layer.provideMerge(JiveCliImpl.Layer));
+
 /** Every module this abstract owns, composed most-dependent first. */
 export const layerLive = pipe(
   DeployerImpl.Layer,
@@ -50,7 +54,7 @@ export const layerLive = pipe(
   Layer.provideMerge(MaestroImpl.Layer),
   Layer.provideMerge(SiteInstallLinksImpl.Layer),
   Layer.provideMerge(SiteFilesImpl.Layer),
-  Layer.provideMerge(CustomDomainsImpl.Layer),
+  Layer.provideMerge(customDomainLayers),
   Layer.provideMerge(SigningCredentialsImpl.Layer),
   Layer.provideMerge(ExpoApiImpl.Layer),
   Layer.provideMerge(EasImpl.Layer),

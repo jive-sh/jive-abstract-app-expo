@@ -196,7 +196,7 @@ export const AppExpoSchema = Schema.Struct({
   }),
   domain: Schema.OptionFromNullOr(Hostname).annotate({
     description:
-      "The app's domain, e.g. \"app.example.com\", or null. The production deploy registers it on the EAS project (a paid-plan feature) and prints the DNS records it needs, which you create at your DNS provider. With native platforms on, the build also makes it the apps' universal link (iOS) and App Link (Android) domain, and every web export serves the files that let the apps open its links and use its passkeys. null changes nothing: production stays at https://<subdomain>.expo.app.",
+      "The app's domain, e.g. \"app.example.com\", or null. The production deploy registers it on the EAS project (a paid-plan feature) and reconciles the DNS records it needs through the organization's domain-host connector (domain-host.recordSet). With native platforms on, the build also makes it the apps' universal link (iOS) and App Link (Android) domain, and every web export serves the files that let the apps open its links and use its passkeys. null changes nothing: production stays at https://<subdomain>.expo.app.",
   }),
   native: NativeSchema,
   environments: Schema.Record(Schema.String, EnvironmentSchema).annotate({
